@@ -37,9 +37,55 @@ WebMind AI is a Universal Web RAG (Retrieval-Augmented Generation) pipeline. It 
 5. **Run the App:**
    streamlit run app.py
 
-## 🌐 Live Demo
-The application is currently live and deployed via Streamlit Community Cloud. 
+## 🌐 Live Demo (v1)
+The v1 Streamlit application is currently live and deployed via Streamlit Community Cloud. 
 **[Try WebMind AI Here](https://webmind-ai-lybsngfxqia8ayrp294mmn.streamlit.app)**
+
+---
+
+## 🚀 WebMind AI 2.0 (Milestone 1 Foundation)
+
+WebMind AI 2.0 is being built alongside v1 (`app.py`, `src/`) without breaking existing Streamlit functionality.
+
+### Running v1 Independently (Streamlit)
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+### Running v2 via Docker Compose
+1. Copy `.env.example` to `.env` and set `POSTGRES_PASSWORD` and `JWT_SECRET_KEY` (no paid LLM API key is required for WebMind AI 2.0).
+2. Install and start [Ollama](https://ollama.com/) on the host, then pull a compact local model (e.g., `ollama pull llama3.2:latest`). CPU inference works automatically if no CUDA GPU is available.
+3. Start the v2 stack (PostgreSQL, Redis, Qdrant, FastAPI backend, React frontend):
+   ```bash
+   docker compose up --build
+   ```
+4. Access:
+   - Frontend: `http://localhost:5173`
+   - Backend Health: `http://localhost:8000/health` and `http://localhost:8000/api/v1/health`
+   - Local LLM & Hardware Health: `http://localhost:8000/api/v1/system/llm-health` and `http://localhost:8000/api/v1/system/hardware`
+   - API Docs: `http://localhost:8000/docs`
+
+### Running v2 Locally Without Docker (Backend + Frontend)
+- **Local LLM (Ollama):**
+  ```bash
+  ollama serve
+  ollama pull llama3.2:latest
+  ```
+  Configure `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL=http://localhost:11434`, and `LLM_MODEL=llama3.2:latest` in `.env` (or any smaller quantized model supported by your RAM/VRAM).
+- **Backend** (requires a running PostgreSQL instance matching `DATABASE_URL`):
+  ```bash
+  cd backend
+  pip install -r requirements.txt
+  alembic upgrade head
+  uvicorn app.main:app --reload --port 8000
+  ```
+- **Frontend**:
+  ```bash
+  cd frontend
+  npm install
+  npm run dev
+  ```
 
 ## 📝 License
 This project is open-source and available for educational and personal use.
