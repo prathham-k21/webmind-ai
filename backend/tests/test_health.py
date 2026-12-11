@@ -16,7 +16,7 @@ def test_root_health_returns_ok(client: TestClient):
     assert payload == {
         "status": "ok",
         "service": "WebMind AI 2.0 API",
-        "version": "2.0.0-m2",
+        "version": "2.0.0-m3",
         "environment": "test",
         "database": "connected",
     }

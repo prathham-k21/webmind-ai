@@ -34,14 +34,17 @@ This roadmap defines the eight-milestone plan to evolve WebMind AI from the v1 S
 
 ---
 
-## Milestone 3 (Week 3): Asynchronous Crawling & Ingestion Pipeline
-- **Objectives:** Implement Celery + Redis background workers, Playwright + BeautifulSoup extraction, S3-compatible raw content archival, and persistent Qdrant collections per workspace/document.
+## Milestone 3 (Week 3): Asynchronous Crawling & Ingestion Pipeline — IN PROGRESS (Code & Unit Suite Complete; Live Container Gate Pending Docker Desktop)
+- **Objectives:** Implement Celery + Redis background workers, Playwright + BeautifulSoup extraction with SSRF protections, S3-compatible raw content archival, immutable document versioning, structure-aware chunking, local Sentence Transformers embeddings, persistent Qdrant chunk indexing, and transactional outbox reconciliation.
 - **Deliverables:**
-  - Celery worker setup with Redis broker/backend.
-  - Ingestion service supporting static HTML and JS-rendered pages (Playwright).
-  - S3-compatible object storage adapter for raw HTML/extracted snapshots.
-  - Persistent Qdrant indexing pipeline with workspace/source metadata payloads, embedding model identity/version/dimension tracking (local Sentence Transformers default), and job status tracking.
-- **Acceptance Criteria:** Submitting URLs enqueues async jobs, stores raw snapshots, chunks and indexes content in persistent Qdrant, and updates job status in PostgreSQL/UI.
+  - Alembic `0003_m3_ingestion_pipeline` adding `url_hash` deduplication indexes and `crawl_jobs`, `document_versions`, `document_chunks`, and `vector_cleanup_outbox` tables.
+  - Worker `session_scope()` and Celery process init/shutdown engine disposal hooks.
+  - Celery worker setup (`backend/app/workers/`) with Redis broker/backend and Compose `worker` service.
+  - SSRF-safe crawler & HTML/Playwright extractor (`backend/app/ingestion/`) respecting robots.txt, sitemaps, depth/page/byte limits, and redirect checks.
+  - S3-compatible object storage adapter (`backend/app/storage/`) + MinIO local service.
+  - Structure-aware chunker, local Sentence Transformers provider (`backend/app/embeddings/`), Qdrant chunk indexing with stale-version cleanup, and `vector_cleanup_outbox` reconciliation.
+  - Crawl job APIs, document version/chunk APIs, ingestion diagnostics, and React crawl monitor UI.
+- **Acceptance Criteria:** Submitting URLs enqueues async jobs, stores raw snapshots in S3/MinIO, chunks and indexes content in persistent Qdrant via transactional outbox recovery, enforces workspace isolation & SSRF guards, and updates job status in PostgreSQL/UI across live services.
 - **Dependencies:** M2.
 
 ---

@@ -1,5 +1,6 @@
 """Authentication and workspace-scoped authorization dependencies."""
 
+from functools import lru_cache
 import uuid
 
 from fastapi import Depends, status
@@ -11,11 +12,14 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError
 from app.core.security import decode_access_token
 from app.db.session import get_db
+from app.models.ingestion import CrawlJob
 from app.models.knowledge import DataSource, Document
 from app.models.project import Project
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceMember, WorkspaceRole
-from app.vector_store.qdrant_store import QdrantStore, create_qdrant_store
+from app.storage.base import ObjectStorage
+from app.storage.s3 import create_object_storage
+from app.vector_store.qdrant_store import QdrantStore
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -165,6 +169,63 @@ def get_document_with_member(
     return document, source, project, member
 
 
+def get_crawl_job_with_member(
+    *,
+    job_id: uuid.UUID,
+    db: Session,
+    user: User,
+    allowed_roles: set[WorkspaceRole] | None = None,
+) -> tuple[CrawlJob, WorkspaceMember]:
+    """Load a crawl job and enforce membership in its workspace."""
+    job = db.scalar(select(CrawlJob).where(CrawlJob.id == job_id))
+    if job is None:
+        raise AppError(
+            "Crawl job not found.",
+            code="crawl_job_not_found",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+    _, member = get_workspace_with_member(
+        workspace_id=job.workspace_id,
+        db=db,
+        user=user,
+        allowed_roles=allowed_roles,
+    )
+    return job, member
+
+
+@lru_cache
+def _cached_qdrant_store(
+    url: str,
+    collection_name: str,
+    embedding_model: str,
+    embedding_dimension: int,
+) -> QdrantStore:
+    return QdrantStore(
+        url=url,
+        collection_name=collection_name,
+        embedding_model=embedding_model,
+        embedding_dimension=embedding_dimension,
+    )
+
+
 def get_qdrant_store(settings: Settings = Depends(get_settings)) -> QdrantStore:
-    """Dependency returning the configured persistent QdrantStore."""
-    return create_qdrant_store(settings)
+    """Dependency returning a safely cached persistent QdrantStore."""
+    return _cached_qdrant_store(
+        settings.QDRANT_URL,
+        settings.QDRANT_COLLECTION_NAME,
+        settings.EMBEDDING_MODEL,
+        settings.EMBEDDING_DIMENSION,
+    )
+
+
+def get_object_storage(settings: Settings = Depends(get_settings)) -> ObjectStorage:
+    """Dependency returning configured S3-compatible ObjectStorage."""
+    return create_object_storage(settings)
+
+
+def get_optional_object_storage(settings: Settings = Depends(get_settings)) -> ObjectStorage | None:
+    """Return configured ObjectStorage if dependencies are available, else None."""
+    try:
+        return create_object_storage(settings)
+    except Exception:
+        return None

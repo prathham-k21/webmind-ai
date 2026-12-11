@@ -79,24 +79,69 @@ def test_qdrant_store_workspace_isolation_metadata_and_dimension_guard():
     )
     assert len(point_ids) == 2
 
-    # Deterministic point IDs remain stable across calls
-    assert (
-        store.build_point_id(doc_a, 0, "sentence-transformers/all-MiniLM-L6-v2")
-        == point_ids[0]
+    # Deterministic point IDs remain stable across calls and re-upserting does not duplicate
+    expected_id = store.build_point_id(doc_a, 0, "sentence-transformers/all-MiniLM-L6-v2")
+    assert expected_id == point_ids[0]
+    dup_ids = store.upsert_chunks(
+        [
+            VectorChunkRecord(
+                workspace_id=ws_a,
+                project_id=proj_a,
+                source_id=src_a,
+                document_id=doc_a,
+                canonical_url="https://a.example.com",
+                chunk_index=0,
+                vector=_unit_vector(4, 0),
+                text_preview="Workspace A evidence updated",
+            )
+        ]
     )
+    assert dup_ids == [expected_id]
 
-    # Search in Workspace A never leaks Workspace B vectors
+    # Search in Workspace A never leaks Workspace B vectors and returns updated payload once
     hits_a = store.search(workspace_id=ws_a, query_vector=_unit_vector(4, 0), limit=5)
     assert len(hits_a) == 1
+    assert hits_a[0].payload["text_preview"] == "Workspace A evidence updated"
     assert hits_a[0].payload["workspace_id"] == str(ws_a)
     assert hits_a[0].payload["embedding_model"] == "sentence-transformers/all-MiniLM-L6-v2"
     assert hits_a[0].payload["embedding_dimension"] == 4
 
-    # Deleting source A removes Workspace A vector while preserving Workspace B
+    # Deleting by document_id removes only targeted document points
+    store.delete_by_filter(workspace_id=ws_a, document_id=doc_a)
+    assert store.search(workspace_id=ws_a, query_vector=_unit_vector(4, 0), limit=5) == []
+
+    # Re-upsert Workspace A then delete by source_id
+    store.upsert_chunks(
+        [
+            VectorChunkRecord(
+                workspace_id=ws_a,
+                project_id=proj_a,
+                source_id=src_a,
+                document_id=doc_a,
+                canonical_url="https://a.example.com",
+                chunk_index=0,
+                vector=_unit_vector(4, 0),
+                text_preview="Workspace A restored",
+            )
+        ]
+    )
     store.delete_by_filter(workspace_id=ws_a, source_id=src_a)
     assert store.search(workspace_id=ws_a, query_vector=_unit_vector(4, 0), limit=5) == []
     hits_b = store.search(workspace_id=ws_b, query_vector=_unit_vector(4, 0), limit=5)
     assert len(hits_b) == 1
+
+    # Different embedding_model with same dimension does not collide in search
+    other_model_store = QdrantStore(
+        url=":memory:",
+        collection_name="webmind_test_chunks",
+        embedding_model="BAAI/bge-small-en-v1.5",
+        embedding_dimension=4,
+        client=mem_client,
+    )
+    assert (
+        other_model_store.search(workspace_id=ws_b, query_vector=_unit_vector(4, 0), limit=5)
+        == []
+    )
 
 
 @pytest.mark.skipif(

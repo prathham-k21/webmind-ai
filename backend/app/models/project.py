@@ -29,4 +29,5 @@ class Project(TimestampMixin, Base):
         "DataSource",
         back_populates="project",
         cascade="all, delete-orphan",
+        passive_deletes=True,
     )

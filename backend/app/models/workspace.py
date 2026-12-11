@@ -38,11 +38,13 @@ class Workspace(TimestampMixin, Base):
         "WorkspaceMember",
         back_populates="workspace",
         cascade="all, delete-orphan",
+        passive_deletes=True,
     )
     projects = relationship(
         "Project",
         back_populates="workspace",
         cascade="all, delete-orphan",
+        passive_deletes=True,
     )
 
 

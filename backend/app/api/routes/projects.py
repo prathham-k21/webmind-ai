@@ -11,6 +11,7 @@ from app.api.deps import (
     ADMIN_ROLES,
     WRITE_ROLES,
     get_current_user,
+    get_optional_object_storage,
     get_project_with_member,
     get_qdrant_store,
     get_workspace_with_member,
@@ -20,6 +21,12 @@ from app.models.project import Project
 from app.models.user import User
 from app.models.workspace import WorkspaceMember
 from app.schemas.project import ProjectCreate, ProjectRead, ProjectUpdate
+from app.services.outbox_service import (
+    collect_snapshot_keys_for_scope,
+    enqueue_delete_outbox_event,
+    process_outbox_event,
+)
+from app.storage.base import ObjectStorage
 from app.vector_store.qdrant_store import QdrantStore
 
 logger = logging.getLogger("webmind.projects")
@@ -126,8 +133,9 @@ def delete_project(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     qdrant: QdrantStore = Depends(get_qdrant_store),
+    storage: ObjectStorage | None = Depends(get_optional_object_storage),
 ) -> Response:
-    """Delete a project (owner or admin role required) and clean up Qdrant vectors."""
+    """Delete a project (owner or admin role required) and enqueue/process vector + snapshot cleanup."""
     project, _ = get_project_with_member(
         project_id=project_id,
         db=db,
@@ -135,15 +143,22 @@ def delete_project(
         allowed_roles=ADMIN_ROLES,
     )
     workspace_id = project.workspace_id
+    storage_keys = collect_snapshot_keys_for_scope(
+        db,
+        workspace_id=workspace_id,
+        project_id=project_id,
+    )
+    outbox = enqueue_delete_outbox_event(
+        db,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        storage_keys=storage_keys,
+        scope="project_delete",
+    )
     db.delete(project)
     db.commit()
 
-    try:
-        qdrant.delete_by_filter(workspace_id=workspace_id, project_id=project_id)
-    except Exception as exc:
-        logger.warning(
-            "Qdrant cleanup failed during project deletion",
-            extra={"project_id": str(project_id), "error": str(exc)},
-        )
+    process_outbox_event(db, outbox.id, qdrant=qdrant, storage=storage)
+    db.commit()
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)

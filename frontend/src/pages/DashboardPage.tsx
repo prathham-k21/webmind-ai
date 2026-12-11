@@ -1,11 +1,27 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { cancelCrawlJob, listCrawlJobs } from "../api/crawlJobs";
 import { fetchBackendHealth } from "../api/health";
 import { createProject, deleteProject, listProjects } from "../api/projects";
-import { createSource, deleteSource, listDocuments, listSources } from "../api/sources";
+import {
+  createSource,
+  deleteSource,
+  listDocuments,
+  listDocumentVersions,
+  listSources,
+  triggerSourceCrawl,
+} from "../api/sources";
 import { createWorkspace, deleteWorkspace, listWorkspaces } from "../api/workspaces";
 import { useAuthStore } from "../store/authStore";
+
+const ACTIVE_CRAWL_STATUSES = new Set([
+  "pending",
+  "queued",
+  "crawling",
+  "processing",
+  "indexing",
+]);
 
 export function DashboardPage() {
   const queryClient = useQueryClient();
@@ -14,11 +30,13 @@ export function DashboardPage() {
 
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [selectedDocumentId, setSelectedDocumentId] = useState<string | null>(null);
 
   const [workspaceName, setWorkspaceName] = useState("");
   const [projectName, setProjectName] = useState("");
   const [projectDesc, setProjectDesc] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
+  const [crawlMode, setCrawlMode] = useState<"single" | "domain">("single");
   const [actionError, setActionError] = useState<string | null>(null);
 
   const healthQuery = useQuery({
@@ -52,23 +70,47 @@ export function DashboardPage() {
     const list = projectsQuery.data;
     if (!list || list.length === 0) {
       setSelectedProjectId(null);
+      setSelectedDocumentId(null);
       return;
     }
     if (!selectedProjectId || !list.some((p) => p.id === selectedProjectId)) {
       setSelectedProjectId(list[0].id);
+      setSelectedDocumentId(null);
     }
   }, [projectsQuery.data, selectedProjectId]);
+
+  const crawlJobsQuery = useQuery({
+    queryKey: ["crawlJobs", selectedProjectId],
+    queryFn: () => listCrawlJobs(selectedProjectId!),
+    enabled: Boolean(selectedProjectId),
+    refetchInterval: (query) => {
+      const jobs = query.state.data ?? [];
+      return jobs.some((job) => ACTIVE_CRAWL_STATUSES.has(job.status)) ? 2500 : false;
+    },
+  });
+
+  const hasActiveCrawl = Boolean(
+    crawlJobsQuery.data?.some((job) => ACTIVE_CRAWL_STATUSES.has(job.status)),
+  );
 
   const sourcesQuery = useQuery({
     queryKey: ["sources", selectedProjectId],
     queryFn: () => listSources(selectedProjectId!),
     enabled: Boolean(selectedProjectId),
+    refetchInterval: hasActiveCrawl ? 2500 : false,
   });
 
   const documentsQuery = useQuery({
     queryKey: ["documents", selectedProjectId],
     queryFn: () => listDocuments(selectedProjectId!),
     enabled: Boolean(selectedProjectId),
+    refetchInterval: hasActiveCrawl ? 2500 : false,
+  });
+
+  const versionsQuery = useQuery({
+    queryKey: ["documentVersions", selectedDocumentId],
+    queryFn: () => listDocumentVersions(selectedDocumentId!),
+    enabled: Boolean(selectedDocumentId),
   });
 
   const createWorkspaceMutation = useMutation({
@@ -90,6 +132,7 @@ export function DashboardPage() {
       setActionError(null);
       setSelectedWorkspaceId(null);
       setSelectedProjectId(null);
+      setSelectedDocumentId(null);
       void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
     },
     onError: (err) => {
@@ -105,6 +148,7 @@ export function DashboardPage() {
       setProjectName("");
       setProjectDesc("");
       setSelectedProjectId(created.id);
+      setSelectedDocumentId(null);
       void queryClient.invalidateQueries({ queryKey: ["projects", selectedWorkspaceId] });
     },
     onError: (err) => {
@@ -117,6 +161,7 @@ export function DashboardPage() {
     onSuccess: () => {
       setActionError(null);
       setSelectedProjectId(null);
+      setSelectedDocumentId(null);
       void queryClient.invalidateQueries({ queryKey: ["projects", selectedWorkspaceId] });
     },
     onError: (err) => {
@@ -144,9 +189,38 @@ export function DashboardPage() {
       setActionError(null);
       void queryClient.invalidateQueries({ queryKey: ["sources", selectedProjectId] });
       void queryClient.invalidateQueries({ queryKey: ["documents", selectedProjectId] });
+      void queryClient.invalidateQueries({ queryKey: ["crawlJobs", selectedProjectId] });
     },
     onError: (err) => {
       setActionError(err instanceof Error ? err.message : "Failed to delete source.");
+    },
+  });
+
+  const startCrawlMutation = useMutation({
+    mutationFn: (vars: { sourceId: string; mode: "single" | "domain" }) =>
+      triggerSourceCrawl(vars.sourceId, {
+        crawl_mode: vars.mode,
+        max_depth: vars.mode === "domain" ? 2 : 0,
+        max_pages: vars.mode === "domain" ? 15 : 1,
+      }),
+    onSuccess: () => {
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey: ["crawlJobs", selectedProjectId] });
+      void queryClient.invalidateQueries({ queryKey: ["sources", selectedProjectId] });
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : "Failed to start crawl.");
+    },
+  });
+
+  const cancelCrawlMutation = useMutation({
+    mutationFn: (jobId: string) => cancelCrawlJob(jobId),
+    onSuccess: () => {
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey: ["crawlJobs", selectedProjectId] });
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : "Failed to cancel crawl job.");
     },
   });
 
@@ -186,7 +260,7 @@ export function DashboardPage() {
             <div>
               <h1 className="text-base font-semibold text-white">WebMind AI 2.0</h1>
               <p className="text-xs text-slate-400">
-                Workspace &amp; Knowledge Base Management
+                Workspace &amp; Asynchronous Knowledge Ingestion
               </p>
             </div>
           </div>
@@ -400,9 +474,20 @@ export function DashboardPage() {
 
           {/* Knowledge Base Sources & Documents Column */}
           <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 lg:col-span-4">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-indigo-400">
-              Knowledge Base Sources
-            </h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold uppercase tracking-wider text-indigo-400">
+                Knowledge Base Sources
+              </h2>
+              <select
+                aria-label="Crawl mode"
+                value={crawlMode}
+                onChange={(e) => setCrawlMode(e.target.value as "single" | "domain")}
+                className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+              >
+                <option value="single">Single URL</option>
+                <option value="domain">Domain Crawl</option>
+              </select>
+            </div>
 
             {selectedProjectId ? (
               <>
@@ -436,23 +521,40 @@ export function DashboardPage() {
                   {sourcesQuery.data?.map((source) => (
                     <div
                       key={source.id}
-                      className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5"
+                      className="rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5"
                     >
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium text-white">
-                          {source.canonical_url}
-                        </p>
-                        <p className="text-xs text-slate-400">
-                          {source.domain} · {source.status}
-                        </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium text-white">
+                            {source.canonical_url}
+                          </p>
+                          <p className="text-xs text-slate-400">
+                            {source.domain} · {source.status}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={startCrawlMutation.isPending}
+                            onClick={() =>
+                              startCrawlMutation.mutate({
+                                sourceId: source.id,
+                                mode: crawlMode,
+                              })
+                            }
+                            className="rounded-md border border-indigo-500/40 bg-indigo-600/20 px-2.5 py-1 text-xs font-medium text-indigo-300 hover:bg-indigo-600/40 disabled:opacity-50"
+                          >
+                            {source.status === "failed" ? "Retry Crawl" : "Start Crawl"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteSourceMutation.mutate(source.id)}
+                            className="text-xs text-slate-400 hover:text-rose-400"
+                          >
+                            Remove
+                          </button>
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => deleteSourceMutation.mutate(source.id)}
-                        className="ml-2 text-xs text-slate-400 hover:text-rose-400"
-                      >
-                        Remove
-                      </button>
                     </div>
                   ))}
                 </div>
@@ -462,16 +564,60 @@ export function DashboardPage() {
                     Registered Documents ({documentsQuery.data?.length ?? 0})
                   </h3>
                   <div className="mt-2 space-y-1.5">
-                    {documentsQuery.data?.map((doc) => (
-                      <div
-                        key={doc.id}
-                        className="rounded-lg border border-slate-800/80 bg-slate-950/40 px-3 py-2 text-xs"
-                      >
-                        <p className="truncate text-slate-200">{doc.canonical_url}</p>
-                        <p className="text-slate-500">Status: {doc.status}</p>
-                      </div>
-                    ))}
+                    {documentsQuery.data?.map((doc) => {
+                      const isSelected = doc.id === selectedDocumentId;
+                      return (
+                        <button
+                          key={doc.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedDocumentId(isSelected ? null : doc.id)
+                          }
+                          className={`w-full rounded-lg border px-3 py-2 text-left text-xs transition ${
+                            isSelected
+                              ? "border-indigo-500 bg-indigo-950/30"
+                              : "border-slate-800/80 bg-slate-950/40 hover:border-slate-700"
+                          }`}
+                        >
+                          <p className="truncate font-medium text-slate-200">
+                            {doc.title || doc.canonical_url}
+                          </p>
+                          <p className="text-slate-500">Status: {doc.status}</p>
+                        </button>
+                      );
+                    })}
                   </div>
+
+                  {selectedDocumentId && (
+                    <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/80 p-3">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
+                        Document Versions
+                      </p>
+                      {versionsQuery.isLoading ? (
+                        <p className="mt-1 text-xs text-slate-400">Loading versions...</p>
+                      ) : versionsQuery.data?.length === 0 ? (
+                        <p className="mt-1 text-xs text-slate-500">
+                          No crawled versions stored yet.
+                        </p>
+                      ) : (
+                        <ul className="mt-2 space-y-1.5 text-xs">
+                          {versionsQuery.data?.map((ver) => (
+                            <li
+                              key={ver.id}
+                              className="flex items-center justify-between rounded border border-slate-800 px-2.5 py-1.5"
+                            >
+                              <span className="font-medium text-slate-200">
+                                v{ver.version_number} · {ver.content_type}
+                              </span>
+                              <span className="font-mono text-slate-400">
+                                {ver.content_hash.slice(0, 10)}…
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
                 </div>
               </>
             ) : (
@@ -481,6 +627,85 @@ export function DashboardPage() {
             )}
           </section>
         </div>
+
+        {/* Crawl Monitoring Section */}
+        {selectedProjectId && (
+          <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold uppercase tracking-wider text-indigo-400">
+                Crawl &amp; Ingestion Monitor
+              </h2>
+              {hasActiveCrawl && (
+                <span className="text-xs text-indigo-300">Auto-refreshing active jobs…</span>
+              )}
+            </div>
+
+            <div className="mt-4 space-y-3">
+              {crawlJobsQuery.isLoading && (
+                <p className="text-sm text-slate-400">Loading crawl jobs...</p>
+              )}
+              {crawlJobsQuery.isError && (
+                <p className="text-sm text-rose-300">Unable to load crawl jobs.</p>
+              )}
+              {crawlJobsQuery.data?.length === 0 && (
+                <p className="rounded-lg border border-dashed border-slate-700 p-4 text-center text-sm text-slate-400">
+                  No crawl jobs yet. Click Start Crawl on any registered source above.
+                </p>
+              )}
+              {crawlJobsQuery.data?.map((job) => {
+                const active = ACTIVE_CRAWL_STATUSES.has(job.status);
+                return (
+                  <div
+                    key={job.id}
+                    className="rounded-xl border border-slate-800 bg-slate-950/70 p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-medium text-white">
+                          Job {job.id.slice(0, 8)} ·{" "}
+                          <span className="uppercase text-indigo-300">{job.status}</span> (
+                          {job.crawl_mode})
+                        </p>
+                        <p className="mt-0.5 text-xs text-slate-400">
+                          Discovered: {job.total_pages} · Processed: {job.processed_pages} ·
+                          Failed: {job.failed_pages} · Progress: {job.progress}%
+                        </p>
+                      </div>
+
+                      {active && (
+                        <button
+                          type="button"
+                          onClick={() => cancelCrawlMutation.mutate(job.id)}
+                          disabled={cancelCrawlMutation.isPending}
+                          className="rounded-md border border-rose-500/40 bg-rose-950/40 px-3 py-1 text-xs font-medium text-rose-200 hover:bg-rose-900/50"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className={`h-full transition-all ${
+                          job.status === "failed"
+                            ? "bg-rose-500"
+                            : job.status === "completed"
+                              ? "bg-emerald-500"
+                              : "bg-indigo-500"
+                        }`}
+                        style={{ width: `${Math.min(100, Math.max(0, job.progress))}%` }}
+                      />
+                    </div>
+
+                    {job.error_message && (
+                      <p className="mt-2 text-xs text-rose-300">{job.error_message}</p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
       </main>
     </div>
   );

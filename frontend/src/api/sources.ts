@@ -1,5 +1,11 @@
 import { apiRequest } from "./client";
-import type { DataSource, DocumentMetadata } from "../types/workspace";
+import type {
+  CrawlJob,
+  DataSource,
+  DocumentChunk,
+  DocumentMetadata,
+  DocumentVersion,
+} from "../types/workspace";
 
 export function listSources(projectId?: string): Promise<DataSource[]> {
   const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
@@ -19,7 +25,29 @@ export function deleteSource(sourceId: string): Promise<void> {
   });
 }
 
+export function triggerSourceCrawl(
+  sourceId: string,
+  options?: { crawl_mode?: "single" | "domain"; max_depth?: number; max_pages?: number },
+): Promise<CrawlJob> {
+  return apiRequest<CrawlJob>(`/api/v1/sources/${sourceId}/crawl`, {
+    method: "POST",
+    body: JSON.stringify(options ?? { crawl_mode: "single", max_depth: 1, max_pages: 10 }),
+  });
+}
+
 export function listDocuments(projectId?: string): Promise<DocumentMetadata[]> {
   const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
   return apiRequest<DocumentMetadata[]>(`/api/v1/documents${query}`);
+}
+
+export function listDocumentVersions(documentId: string): Promise<DocumentVersion[]> {
+  return apiRequest<DocumentVersion[]>(`/api/v1/documents/${documentId}/versions`);
+}
+
+export function listDocumentChunks(
+  documentId: string,
+  versionId?: string,
+): Promise<DocumentChunk[]> {
+  const query = versionId ? `?version_id=${encodeURIComponent(versionId)}` : "";
+  return apiRequest<DocumentChunk[]>(`/api/v1/documents/${documentId}/chunks${query}`);
 }

@@ -32,12 +32,12 @@ WebMind AI 2.0 follows a **modular monolith** architecture backed by purpose-bui
 ## 2. Component Responsibilities
 
 ### Frontend (`frontend/`)
-- **Implemented (M1–M2):** React + TypeScript + Vite + Tailwind CSS + Zustand + TanStack Query + React Router application featuring authentication (`/login`, `/register`), protected workspace/project/source dashboard (`/`), centralized Bearer-aware API client, and live backend `/api/v1/health` indicator.
-- **Target Scope (M3–M8):** Ingestion job tracking, grounded research chat with passage citation drawer, agentic trace viewer, and report exports (introducing shadcn/ui primitives as views expand).
+- **Implemented (M1–M3):** React + TypeScript + Vite + Tailwind CSS + Zustand + TanStack Query + React Router application featuring authentication (`/login`, `/register`), protected workspace/project/source/document dashboard (`/`), crawl trigger + job progress monitoring panel with cancellation & document version browser, centralized Bearer-aware API client, and live backend `/api/v1/health` indicator.
+- **Target Scope (M4–M8):** Grounded research chat with passage citation drawer, agentic trace viewer, and report exports (introducing shadcn/ui primitives as views expand).
 
 ### Backend (`backend/`)
-- **Implemented (M1–M2):** FastAPI entry point, Pydantic `BaseSettings` configuration (requiring `DATABASE_URL` and `JWT_SECRET_KEY`), Argon2id + JWT auth & rate limiting, structured JSON logging, global exception handlers, CORS middleware, SQLAlchemy engine/session management, Alembic migrations (`0001`–`0002`), workspace/project/source/document CRUD with role-based tenant isolation, persistent `QdrantStore` (`backend/app/vector_store/qdrant_store.py`), and `LLMProvider` (`backend/app/llm/`) with `OllamaProvider` and hardware capability detection.
-- **Target Scope (M3–M8):** Asynchronous ingestion, hybrid retrieval, grounded generation, LangGraph agents, reports, and evaluation exposed as modular packages delegating long-running tasks to Celery. All RAG, citation, report, evaluation, and LangGraph modules interact strictly through `LLMProvider`.
+- **Implemented (M1–M3):** FastAPI entry point, Pydantic `BaseSettings` configuration (requiring `DATABASE_URL` and `JWT_SECRET_KEY`), Argon2id + JWT auth & rate limiting, structured JSON logging, global exception handlers, CORS middleware, SQLAlchemy engine/session management (`session_scope()` + worker pool disposal), Alembic migrations (`0001`–`0003`), workspace/project/source/document/crawl-job CRUD with role-based tenant isolation & pagination, SHA-256 `url_hash` deduplication, SSRF-hardened static + Playwright crawling (`backend/app/ingestion/`), structure-aware chunking, S3-compatible object storage (`backend/app/storage/`), local Sentence Transformers embeddings (`backend/app/embeddings/`), persistent `QdrantStore` with transactional `vector_cleanup_outbox` reconciliation, Celery + Redis async worker tasks (`backend/app/workers/`), and `LLMProvider` (`backend/app/llm/`) with `OllamaProvider` and hardware capability detection.
+- **Target Scope (M4–M8):** Hybrid retrieval, grounded generation, LangGraph agents, reports, and evaluation exposed as modular packages delegating long-running tasks to Celery. All RAG, citation, report, evaluation, and LangGraph modules interact strictly through `LLMProvider`.
 
 ### LLM & Embedding Abstraction Boundary
 - **`LLMProvider` (`backend/app/llm/base.py`):** Defines `generate()`, `generate_stream()`, `health_check()`, and `get_available_models()` with standardized provider exceptions (`ModelNotInstalledError`, `ProviderUnavailableError`, `ProviderTimeoutError`, `QuotaExhaustedError`, `InferenceError`).
@@ -46,28 +46,28 @@ WebMind AI 2.0 follows a **modular monolith** architecture backed by purpose-bui
 - **Hardware Awareness (`backend/app/llm/hardware.py`):** Detects CUDA availability when PyTorch is present, safely falls back to CPU, and never forces model downloads during startup.
 - **Local Embeddings & Reranking (M3–M4):** Uses local Sentence Transformers and local Cross-Encoder models by default. Vector collections record embedding model identity, version, and vector dimension in metadata and reject mixed-dimension writes.
 
-### Background Workers (Planned M3+)
-- **Celery** connected to **Redis** executes asynchronous website crawling (Playwright + BeautifulSoup), chunking, dense/sparse indexing, LangGraph research runs, and report exports without blocking API threads.
+### Background Workers (Implemented M3 Foundation)
+- **Celery** connected to **Redis** (`backend/app/workers/`) executes asynchronous website crawling (`crawl_tasks.py`), document ingestion/chunking/embedding (`ingestion_tasks.py`), Qdrant vector sync (`vector_tasks.py`), and outbox reconciliation (`cleanup_tasks.py`) in a separate worker process without blocking FastAPI API threads.
 
 ## 3. Data Stores and Storage Boundaries
 
 | Store | Responsibility |
 |---|---|
-| **PostgreSQL** | System of record for application state: workspaces, sources, crawl jobs, document metadata, passage metadata, conversations, messages, agent traces, and reports. |
-| **Qdrant** | Persistent vector index storing chunk embeddings and filterable payload metadata (`workspace_id`, `source_id`, `chunk_id`). |
-| **Redis** | Celery message broker, task result backend, short-lived retrieval/rate-limit caching. |
-| **S3-Compatible Storage** | Raw scraped HTML/text snapshots, extracted artifacts, and generated report exports (Markdown/PDF/JSON). |
+| **PostgreSQL** | System of record for application state: workspaces, sources, `crawl_jobs`, `documents`, `document_versions`, `document_chunks`, `vector_cleanup_outbox`, and future conversations/messages/agent traces/reports. |
+| **Qdrant** | Persistent vector index storing chunk embeddings and filterable payload metadata (`workspace_id`, `project_id`, `source_id`, `document_id`, `document_version_id`, `chunk_id`, `embedding_model`, `embedding_dimension`). |
+| **Redis** | Celery message broker, task result backend, and health/diagnostics check target (future caching/rate limiting). |
+| **S3-Compatible Storage** | Raw HTML/text extraction snapshots stored via `ObjectStorage` (`S3ObjectStorage` backed locally by MinIO) and referenced via `DocumentVersion.storage_key`; future report exports. |
 
 ## 4. Core Target Workflows (M3–M7)
 
-1. **Ingestion Workflow:** User submits URL(s) -> API validates URL (SSRF-safe) and records job in PostgreSQL -> Celery worker fetches page via Playwright/BeautifulSoup -> raw snapshot saved to S3 -> text cleaned, chunked with offsets, embedded via Sentence Transformers, indexed in Qdrant + BM25 index -> PostgreSQL updated.
-2. **Hybrid RAG Workflow:** User query -> dense Qdrant search + sparse BM25 search -> Reciprocal Rank Fusion (RRF) -> Cross-Encoder reranking -> top passages injected into configurable LLM provider (Gemini) with strict citation instructions -> grounded answer + passage citations returned.
+1. **Ingestion Workflow (Implemented M3):** User registers source or triggers crawl -> API verifies project/workspace authorization + SSRF URL policy, creates `CrawlJob` in PostgreSQL, and dispatches Celery task -> Worker validates URLs/DNS/redirects again against SSRF rules, crawls statically (`StaticPageFetcher`) or via Chromium (`PlaywrightBrowserFetcher`), archives snapshot in S3/MinIO, creates immutable `DocumentVersion` on content-hash change, splits sections via `StructureAwareChunker`, persists `DocumentChunk` rows + `VectorCleanupOutbox` upsert/stale-delete events atomically in PostgreSQL, generates local Sentence Transformers embeddings, upserts/deletes vectors in Qdrant, and marks outbox events completed (with bounded retry backoff on Qdrant failure). See [INGESTION_PIPELINE.md](docs/INGESTION_PIPELINE.md).
+2. **Hybrid RAG Workflow:** User query -> dense Qdrant search + sparse BM25 search -> Reciprocal Rank Fusion (RRF) -> Cross-Encoder reranking -> top passages injected into `LLMProvider` (local Ollama default) with strict citation instructions -> grounded answer + passage citations returned.
 3. **Agentic Research Workflow:** LangGraph state machine plans sub-queries within strict step/token budgets, retrieves across workspace sources, runs claim-to-evidence verification & contradiction detection, and persists traceable evidence graphs.
 
 ## 5. Security Boundaries
 
-- **Secrets Management:** API keys (`GEMINI_API_KEY`), database credentials, and storage keys live exclusively in runtime environment variables or secret managers, never in source control.
-- **Input & Network Boundaries:** All API inputs are validated via Pydantic schemas. URL ingestion must enforce strict scheme/host validation (SSRF protections hardened before production).
+- **Secrets Management:** Database credentials, JWT secrets, S3/MinIO keys, and optional v1 keys live exclusively in runtime environment variables or secret managers, never in source control.
+- **Input & Network Boundaries:** All API inputs are validated via Pydantic schemas. URL ingestion enforces strict SSRF protection at both API and worker boundaries (HTTP/HTTPS only, blocking private/loopback/link-local/metadata IPs, DNS re-validation, manual redirect validation, timeouts, and response-size caps — see [CRAWLER_SECURITY.md](docs/CRAWLER_SECURITY.md)). Untrusted crawled content is never executed as instructions or secrets authority.
 - **CORS:** Restricted to configured local development origins in M1 and explicit allowlists in production.
 
 ## 6. Migration Strategy from v1 to v2

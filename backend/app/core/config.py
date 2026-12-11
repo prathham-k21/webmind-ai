@@ -8,7 +8,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """Validated runtime settings for the WebMind AI 2.0 backend."""
+    """Validated runtime settings for the WebMind AI 2.0 backend and workers."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "WebMind AI 2.0 API"
-    APP_VERSION: str = "2.0.0-m2"
+    APP_VERSION: str = "2.0.0-m3"
     ENVIRONMENT: Literal["development", "test", "staging", "production"] = "development"
     LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     API_V1_PREFIX: str = "/api/v1"
@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     )
     DB_POOL_PRE_PING: bool = True
     DB_ECHO: bool = False
+    DB_POOL_SIZE: int = Field(default=10, ge=1, le=100)
+    DB_MAX_OVERFLOW: int = Field(default=20, ge=0, le=200)
+    DB_POOL_RECYCLE: int = Field(default=1800, ge=60, le=86400)
 
     # Authentication & rate limiting (secrets must come from environment)
     JWT_SECRET_KEY: str = Field(
@@ -66,7 +69,54 @@ class Settings(BaseSettings):
     EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
     EMBEDDING_DIMENSION: int = Field(default=384, ge=1)
     EMBEDDING_DEVICE: Literal["auto", "cpu", "cuda"] = "auto"
+    EMBEDDING_BATCH_SIZE: int = Field(default=32, ge=1, le=512)
     RERANKER_MODEL: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
+    # Redis & Celery background worker configuration
+    REDIS_URL: str = "redis://localhost:6379/0"
+    CELERY_BROKER_URL: str | None = None
+    CELERY_RESULT_BACKEND: str | None = None
+    CELERY_WORKER_CONCURRENCY: int = Field(default=2, ge=1, le=32)
+    CELERY_TASK_SOFT_TIME_LIMIT: int = Field(default=300, ge=10, le=3600)
+    CELERY_TASK_TIME_LIMIT: int = Field(default=360, ge=15, le=3900)
+
+    # Crawler policy & SSRF security boundaries
+    CRAWL_MAX_DEPTH: int = Field(default=2, ge=0, le=10)
+    CRAWL_MAX_PAGES: int = Field(default=25, ge=1, le=500)
+    CRAWL_CONCURRENCY: int = Field(default=3, ge=1, le=16)
+    CRAWL_REQUEST_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0, le=120.0)
+    CRAWL_PLAYWRIGHT_TIMEOUT_MS: int = Field(default=20000, ge=1000, le=120000)
+    CRAWL_MAX_RESPONSE_BYTES: int = Field(default=5_242_880, ge=1024, le=52_428_800)
+    CRAWL_MAX_REDIRECTS: int = Field(default=5, ge=0, le=10)
+    CRAWL_DOMAIN_DELAY_SECONDS: float = Field(default=0.5, ge=0.0, le=30.0)
+    CRAWL_RESPECT_ROBOTS: bool = True
+    CRAWL_ALLOW_PRIVATE_NETWORKS: bool = False
+    CRAWL_USER_AGENT: str = "WebMindAI-Crawler/2.0 (+https://github.com/prathham-k21/webmind-ai)"
+
+    # Structure-aware chunking
+    CHUNK_SIZE_TOKENS: int = Field(default=350, ge=50, le=4096)
+    CHUNK_OVERLAP_TOKENS: int = Field(default=50, ge=0, le=1024)
+
+    # S3-compatible object storage (MinIO locally)
+    S3_ENDPOINT_URL: str | None = None
+    S3_ACCESS_KEY: str | None = None
+    S3_SECRET_KEY: str | None = None
+    S3_BUCKET_NAME: str = "webmind-raw-snapshots"
+    S3_REGION: str = "us-east-1"
+
+    # Outbox processing
+    OUTBOX_BATCH_SIZE: int = Field(default=50, ge=1, le=500)
+    OUTBOX_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=20)
+
+    @property
+    def resolved_celery_broker_url(self) -> str:
+        """Return configured Celery broker URL, defaulting to REDIS_URL."""
+        return self.CELERY_BROKER_URL or self.REDIS_URL
+
+    @property
+    def resolved_celery_result_backend(self) -> str:
+        """Return configured Celery result backend, defaulting to REDIS_URL."""
+        return self.CELERY_RESULT_BACKEND or self.REDIS_URL
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod

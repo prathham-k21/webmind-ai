@@ -1,28 +1,28 @@
 # Current Handover
 
-**Completed Milestones:** M1 (`VERIFIED`), M2 (`VERIFIED`)  
-**Next Milestone:** M3 — Asynchronous Crawling & Ingestion Pipeline  
-**Repository:** `https://github.com/prathham-k21/webmind-ai.git` (branch `main`, previous baseline `eb097a1733013610d9c2065da95eb2f38a7fc0c6`)
+**Completed Milestones:** M1 (`VERIFIED`), M2 (`VERIFIED`), M2 Database Architecture Audit (`COMPLETED`)  
+**Current Milestone:** M3 — Asynchronous Crawling & Ingestion Pipeline (`IN PROGRESS` — Code, Audit Fixes & Host Suite Complete; Live Container Verification Deferred)  
+**Repository:** `https://github.com/prathham-k21/webmind-ai.git` (`main`)
 
-## 1. Completed Work
-- **M1 Final Verification:** Verified full Docker Compose stack, PostgreSQL restart persistence (`SystemProbe`), and Dockerized backend -> host Ollama connectivity (`http://host.docker.internal:11434`).
-- **M2 Backend & Migrations:** Implemented `users`, `workspaces`, `workspace_members`, `projects`, `data_sources`, `documents` models + Alembic migration `0002_m2_workspace_domain`.
-- **M2 Auth & Authorization:** Implemented Argon2id hashing, JWT Bearer tokens, sliding-window rate limiting, `/api/v1/auth/*`, and workspace-scoped role-enforced CRUD for `/workspaces`, `/projects`, `/sources`, and `/documents`.
-- **M2 Qdrant Foundation:** Implemented `QdrantStore` (`backend/app/vector_store/qdrant_store.py`) and `/api/v1/system/qdrant-health` with mandatory `workspace_id` filters, deterministic point IDs, and embedding dimension checks.
-- **M2 Frontend:** Extended React + TS + Vite app with Zustand auth store, TanStack Query, React Router, `LoginPage`, `RegisterPage`, `DashboardPage`, and Vitest suite.
+## 1. Completed Work (2026-12-11)
 
-## 2. Test Results
-- **Docker PostgreSQL + Qdrant `pytest`:** `31/31 passed` in `4.94s`.
-- **Host SQLite `pytest`:** `30 passed, 1 skipped` in `4.84s`.
-- **Frontend `tsc --noEmit` + `vitest run` + `vite build`:** `2/2` Vitest tests passed, build succeeded (`898ms`).
-- **Live Compose E2E + `postgres` Restart:** `0002_m2_workspace_domain (head)`, `qdrant-health: ok`, `1` workspace / `1` project / `1` source / `1` document persisted after `docker compose restart postgres`, frontend `200 OK`.
+- Implemented full M3 foundation and pipeline:
+  - Alembic `0003_m3_ingestion_pipeline` (`url_hash` dedup, `crawl_jobs`, `document_versions`, `document_chunks`, `vector_cleanup_outbox`, composite deferrable `fk_documents_active_version_same_doc`, `uq_document_versions_id_document_id`).
+  - Worker `session_scope()`, pool settings, Celery worker init/shutdown `dispose_engine()`, `crawl_tasks.py`, `ingestion_tasks.py`, `vector_tasks.py`, `cleanup_tasks.py`.
+  - SSRF-hardened static & Playwright crawler (`backend/app/ingestion/`), dynamic `resolver` late-binding fix, S3/MinIO object storage (`backend/app/storage/`), `StructureAwareChunker`, local `SentenceTransformersEmbeddingProvider`, `QdrantStore` versioned payloads & cleanup, and row-locked transactional `outbox_service.py` with snapshot `storage_key` deletion cleanup.
+  - Crawl job APIs, document version/chunk APIs, ingestion/outbox diagnostics, and React crawl monitoring dashboard.
+- Completed Phase 2 targeted code audit and applied fixes (`with_for_update` / `SKIP LOCKED` outbox & `CrawlJob` locking, UTC retry normalization, S3 snapshot cleanup on delete, cross-document `active_version_id` DB constraint, residual DNS rebinding & worker crash findings documented).
+- Started Phase 3 Docker validation: switched `docker-compose.yml` MinIO images from removed Docker Hub `minio/minio` & `minio/mc` to `cgr.dev/chainguard/minio:latest` (`minio` pulled and verified cleanly); full `docker compose up --build -d` paused by user prior to container completion.
 
-## 3. Known Issues
-- See [KNOWN_ISSUES.md](../testing/KNOWN_ISSUES.md) and [M2_DATABASE_AND_API.md](../api/M2_DATABASE_AND_API.md).
+## 2. Verified Test Results
 
-## 4. Exact Next Task
-1. Review working tree (`notes.txt` deletion and `.env` configuration with `POSTGRES_PASSWORD` + `JWT_SECRET_KEY`) and commit M1+M2 changes on `main` (or a feature branch) after confirming canonical GitHub repo identity.
-2. Begin **M3 — Asynchronous Crawling & Ingestion Pipeline**:
-   - Add Celery worker + Redis broker/backend container in `docker-compose.yml`.
-   - Implement Playwright + BeautifulSoup async page extraction and S3-compatible raw snapshot storage.
-   - Implement local Sentence Transformers embedding pipeline indexing chunks into `QdrantStore` with model/version metadata and updating PostgreSQL `DataSource`/`Document` statuses.
+- **Backend `pytest -v`:** **61 passed, 1 skipped** (`23 warnings`) in `15.37s` (host SQLite + in-memory Qdrant + mocked sites/embeddings/storage).
+- **Frontend:** TypeScript (`tsc --noEmit`), Vitest (**2 passed**), and `vite build` passed.
+- **Offline Alembic:** `0001 -> 0002 -> 0003_m3_ingestion_pipeline (head)`.
+- **Compose Config:** `docker compose config -q` exited `0` against local `.env` and `.env.example`.
+
+## 3. Exact Next Task
+
+1. Run `docker compose up --build -d` (wait for `backend`, `worker`, and `frontend` image builds to complete). *(Note: if reusing an older `webmind-ai_postgres_data` volume whose password differs from `.env`, run `ALTER USER webmind WITH PASSWORD '...'` or reset the local volume.)*
+2. Apply `alembic upgrade head` (`0003`) against live PostgreSQL, run the full `pytest` suite against live PostgreSQL + Qdrant (`TEST_DATABASE_URL`, `TEST_QDRANT_URL`), and verify `/api/v1/system/ingestion-health`.
+3. Execute Phase 3 Steps 8–12 (real crawl against a local controlled test website, duplicate/changed/outbox-failure/retry/cancellation/deletion checks, container restart persistence across PostgreSQL/MinIO/Qdrant, and live `all-MiniLM-L6-v2` latency measurement), then mark **M3 `VERIFIED`** before starting M4.

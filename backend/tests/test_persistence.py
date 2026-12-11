@@ -33,6 +33,10 @@ def test_alembic_upgrade_and_downgrade(temp_db_url: str):
         "projects",
         "data_sources",
         "documents",
+        "crawl_jobs",
+        "document_versions",
+        "document_chunks",
+        "vector_cleanup_outbox",
     }.issubset(tables)
     engine.dispose()
 

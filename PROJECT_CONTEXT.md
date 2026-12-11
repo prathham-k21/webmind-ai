@@ -11,6 +11,7 @@ WebMind AI 2.0 transforms the v1 single-session URL-to-chat prototype into an **
 ## 2. Core Problems Being Solved
 
 WebMind AI v1 proved the core URL-to-RAG concept, but has structural limitations that prevent serious research workflows:
+
 1. **Ephemeral state:** Qdrant runs purely in `:memory:` inside Streamlit session state; all indexed knowledge vanishes on restart or reset.
 2. **Shallow ingestion:** `requests` + `BeautifulSoup` cannot render JavaScript-heavy sites (`playwright` is listed in `requirements.txt` but unused in `src/scraper.py`), and there is no recursive crawling, job queue, or incremental re-indexing.
 3. **Naive retrieval:** Dense-only top-5 vector search without sparse/keyword matching (BM25), Reciprocal Rank Fusion (RRF), or Cross-Encoder reranking leads to missed exact terms and weak citation granularity.
@@ -20,11 +21,13 @@ WebMind AI v1 proved the core URL-to-RAG concept, but has structural limitations
 ## 3. Target Users and Capabilities
 
 ### Target Users
+
 - **Technical Researchers & Analysts:** Synthesizing documentation, specs, reports, and articles across multiple domains with verifiable passage citations.
 - **Product & Strategy Teams:** Comparing competitor pages, market research, and technical literature while flagging conflicting claims.
 - **AI/Knowledge Engineers:** Managing structured workspaces with reproducible RAG evaluation and observable pipelines.
 
 ### Target Capabilities (Full 2.0 Platform)
+
 - Intelligent website crawling and asynchronous ingestion.
 - Persistent workspace-based knowledge management.
 - Hybrid RAG with dense embeddings + BM25 sparse retrieval + RRF fusion.
@@ -38,7 +41,7 @@ WebMind AI v1 proved the core URL-to-RAG concept, but has structural limitations
 ## 4. Approved Technology Stack
 
 | Layer | Approved Technology |
-|---|---|
+| --- | --- |
 | Frontend | React, TypeScript, Vite |
 | UI & Styling | Tailwind CSS, shadcn/ui |
 | Frontend State | Zustand, TanStack Query |

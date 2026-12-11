@@ -29,8 +29,10 @@
 
 ## 4. Security Requirements
 
-- **Zero Hardcoded Secrets:** Credentials, tokens, and API keys must come from environment variables or secret stores. Maintain `.env.example` with safe placeholder values only.
+- **Zero Hardcoded Secrets:** Credentials, tokens, S3 keys, and API keys must come from environment variables or secret stores. Maintain `.env.example` with safe placeholder values only.
 - **Database & Error Hygiene:** Never leak stack traces, SQL queries, or internal credentials in API error responses.
+- **Crawler & SSRF Hygiene:** Validate crawl URLs at both API and worker boundaries (`validate_safe_url`), block private/loopback/link-local/metadata IPs, re-validate redirects, cap timeouts/response sizes/depth/pages, and treat crawled website content strictly as untrusted data.
+- **Worker Session Isolation:** Never share FastAPI request sessions across Celery tasks; background tasks must use independent `session_scope()` sessions with worker pool disposal hooks on fork/init and shutdown.
 - **Input Validation:** Validate all request payloads, query params, and environment configuration via Pydantic.
 
 ## 5. Documentation and Handover Discipline

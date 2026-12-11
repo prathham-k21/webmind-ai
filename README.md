@@ -43,9 +43,11 @@ The v1 Streamlit application is currently live and deployed via Streamlit Commun
 
 ---
 
-## 🚀 WebMind AI 2.0 (Milestone 1 Foundation)
+## 🚀 WebMind AI 2.0 (M1–M3 Architecture)
 
 WebMind AI 2.0 is being built alongside v1 (`app.py`, `src/`) without breaking existing Streamlit functionality.
+
+> **Repository note:** Canonical GitHub remote is `https://github.com/prathham-k21/webmind-ai.git` (the legacy clone URL above reflects the earlier repository owner name).
 
 ### Running v1 Independently (Streamlit)
 ```bash
@@ -54,31 +56,39 @@ streamlit run app.py
 ```
 
 ### Running v2 via Docker Compose
-1. Copy `.env.example` to `.env` and set `POSTGRES_PASSWORD` and `JWT_SECRET_KEY` (no paid LLM API key is required for WebMind AI 2.0).
+1. Copy `.env.example` to `.env` and set `POSTGRES_PASSWORD`, `JWT_SECRET_KEY`, `MINIO_ROOT_USER`, and `MINIO_ROOT_PASSWORD` (no paid LLM or embedding API key is required for WebMind AI 2.0).
 2. Install and start [Ollama](https://ollama.com/) on the host, then pull a compact local model (e.g., `ollama pull llama3.2:latest`). CPU inference works automatically if no CUDA GPU is available.
-3. Start the v2 stack (PostgreSQL, Redis, Qdrant, FastAPI backend, React frontend):
+3. Start the v2 stack (PostgreSQL, Redis, Qdrant, MinIO, FastAPI backend, Celery worker, React frontend):
    ```bash
    docker compose up --build
    ```
 4. Access:
    - Frontend: `http://localhost:5173`
    - Backend Health: `http://localhost:8000/health` and `http://localhost:8000/api/v1/health`
+   - Ingestion & Pipeline Diagnostics: `http://localhost:8000/api/v1/system/ingestion-health`
    - Local LLM & Hardware Health: `http://localhost:8000/api/v1/system/llm-health` and `http://localhost:8000/api/v1/system/hardware`
+   - MinIO Console: `http://localhost:9001`
    - API Docs: `http://localhost:8000/docs`
 
-### Running v2 Locally Without Docker (Backend + Frontend)
+### Running v2 Locally Without Docker (Backend + Worker + Frontend)
 - **Local LLM (Ollama):**
   ```bash
   ollama serve
   ollama pull llama3.2:latest
   ```
   Configure `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL=http://localhost:11434`, and `LLM_MODEL=llama3.2:latest` in `.env` (or any smaller quantized model supported by your RAM/VRAM).
-- **Backend** (requires a running PostgreSQL instance matching `DATABASE_URL`):
+- **Backend** (requires running PostgreSQL, Redis, Qdrant, and S3/MinIO matching `.env`):
   ```bash
   cd backend
   pip install -r requirements.txt
+  playwright install chromium
   alembic upgrade head
   uvicorn app.main:app --reload --port 8000
+  ```
+- **Celery Worker** (separate process from `backend/`):
+  ```bash
+  cd backend
+  celery -A app.workers.celery_app.celery_app worker --loglevel=info -Q default,crawl,ingestion,vectors,cleanup
   ```
 - **Frontend**:
   ```bash

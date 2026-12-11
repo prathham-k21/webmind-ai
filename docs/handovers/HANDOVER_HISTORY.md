@@ -1,5 +1,13 @@
 # Handover History
 
+## Session 3 — M2 Database Audit, M3 Implementation & Security Audit (2026-12-11)
+- **Summary:**
+  - Completed M2 Database Architecture Audit (`docs/audits/M2_DATABASE_ARCHITECTURE_AUDIT.md`) with SQLite FK enforcement and Qdrant search/delete fixes.
+  - Implemented M3: Alembic `0003_m3_ingestion_pipeline`, `CrawlJob` / `DocumentVersion` / `DocumentChunk` / `VectorCleanupOutbox` models, `session_scope()` + Celery worker pool disposal, Celery/Redis worker tasks, SSRF-hardened static & Playwright crawler, S3/MinIO storage, `StructureAwareChunker`, local `SentenceTransformersEmbeddingProvider`, versioned Qdrant indexing, transactional outbox reconciliation, M3 APIs + diagnostics, and React crawl monitor UI.
+  - Completed Phase 2 targeted audit & fixes: resolved late-bound `socket.getaddrinfo` default args, added row locking (`with_for_update` / PostgreSQL `SKIP LOCKED`) and UTC tz handling in `outbox_service.py` / `crawl_tasks.py`, added composite deferrable `fk_documents_active_version_same_doc` integrity constraint, and wired S3 `storage_key` deletion cleanup into workspace/project/source delete flows.
+  - Started Phase 3 Docker checks: replaced removed Docker Hub `minio/minio` & `minio/mc` images with `cgr.dev/chainguard/minio:latest` (`pull` verified); live Docker Compose build paused by user before completion so live PostgreSQL/Redis/Celery/MinIO/Qdrant E2E remains pending (`M3 IN PROGRESS`).
+  - Verified **61 passed, 1 skipped** backend `pytest` cases, frontend `tsc --noEmit` + **2 passed** Vitest + `vite build`, offline `alembic heads` (`0003`), `docker compose config -q`, and v1 `py_compile`; pushed to `origin/main`.
+
 ## Session 2 — M1 Final Verification + M2 Implementation (2026-12-09)
 - **Baseline Commit:** `eb097a1733013610d9c2065da95eb2f38a7fc0c6` (changes staged in working tree, uncommitted per user instruction).
 - **Summary:**

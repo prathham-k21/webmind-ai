@@ -36,6 +36,8 @@ class VectorChunkRecord:
     chunk_index: int
     vector: list[float]
     text_preview: str = ""
+    document_version_id: uuid.UUID | None = None
+    chunk_id: uuid.UUID | None = None
 
 
 class QdrantStore:
@@ -63,8 +65,14 @@ class QdrantStore:
 
     @staticmethod
     def build_point_id(document_id: uuid.UUID, chunk_index: int, embedding_model: str) -> str:
-        """Generate a deterministic UUIDv5 point ID for idempotent upserts."""
+        """Generate a deterministic UUIDv5 point ID for document/index upserts."""
         key = f"{document_id}:{chunk_index}:{embedding_model}"
+        return str(uuid.uuid5(_POINT_ID_NAMESPACE, key))
+
+    @staticmethod
+    def build_chunk_point_id(chunk_id: uuid.UUID, embedding_model: str) -> str:
+        """Generate a deterministic UUIDv5 point ID bound to a PostgreSQL DocumentChunk."""
+        key = f"chunk:{chunk_id}:{embedding_model}"
         return str(uuid.uuid5(_POINT_ID_NAMESPACE, key))
 
     def ensure_collection(self) -> None:
@@ -95,6 +103,8 @@ class QdrantStore:
             ("project_id", PayloadSchemaType.KEYWORD),
             ("source_id", PayloadSchemaType.KEYWORD),
             ("document_id", PayloadSchemaType.KEYWORD),
+            ("document_version_id", PayloadSchemaType.KEYWORD),
+            ("chunk_id", PayloadSchemaType.KEYWORD),
             ("embedding_model", PayloadSchemaType.KEYWORD),
             ("embedding_dimension", PayloadSchemaType.INTEGER),
         ):
@@ -121,25 +131,34 @@ class QdrantStore:
                     code="embedding_dimension_mismatch",
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 )
-            point_id = self.build_point_id(
-                chunk.document_id, chunk.chunk_index, self.embedding_model
+            point_id = (
+                self.build_chunk_point_id(chunk.chunk_id, self.embedding_model)
+                if chunk.chunk_id is not None
+                else self.build_point_id(
+                    chunk.document_id, chunk.chunk_index, self.embedding_model
+                )
             )
             point_ids.append(point_id)
+            payload_data: dict[str, object] = {
+                "workspace_id": str(chunk.workspace_id),
+                "project_id": str(chunk.project_id),
+                "source_id": str(chunk.source_id),
+                "document_id": str(chunk.document_id),
+                "canonical_url": chunk.canonical_url,
+                "chunk_index": chunk.chunk_index,
+                "embedding_model": self.embedding_model,
+                "embedding_dimension": self.embedding_dimension,
+                "text_preview": chunk.text_preview,
+            }
+            if chunk.document_version_id is not None:
+                payload_data["document_version_id"] = str(chunk.document_version_id)
+            if chunk.chunk_id is not None:
+                payload_data["chunk_id"] = str(chunk.chunk_id)
             points.append(
                 PointStruct(
                     id=point_id,
                     vector=chunk.vector,
-                    payload={
-                        "workspace_id": str(chunk.workspace_id),
-                        "project_id": str(chunk.project_id),
-                        "source_id": str(chunk.source_id),
-                        "document_id": str(chunk.document_id),
-                        "canonical_url": chunk.canonical_url,
-                        "chunk_index": chunk.chunk_index,
-                        "embedding_model": self.embedding_model,
-                        "embedding_dimension": self.embedding_dimension,
-                        "text_preview": chunk.text_preview,
-                    },
+                    payload=payload_data,
                 )
             )
 
@@ -154,7 +173,7 @@ class QdrantStore:
         project_id: uuid.UUID | None = None,
         limit: int = 5,
     ):
-        """Search vectors with a mandatory workspace_id filter."""
+        """Search vectors with mandatory workspace_id and embedding_model filters."""
         if not workspace_id:
             raise AppError(
                 "workspace_id filter is mandatory for vector retrieval.",
@@ -164,7 +183,10 @@ class QdrantStore:
 
         self.ensure_collection()
         conditions = [
-            FieldCondition(key="workspace_id", match=MatchValue(value=str(workspace_id)))
+            FieldCondition(key="workspace_id", match=MatchValue(value=str(workspace_id))),
+            FieldCondition(
+                key="embedding_model", match=MatchValue(value=self.embedding_model)
+            ),
         ]
         if project_id is not None:
             conditions.append(
@@ -186,8 +208,17 @@ class QdrantStore:
         workspace_id: uuid.UUID,
         project_id: uuid.UUID | None = None,
         source_id: uuid.UUID | None = None,
+        document_id: uuid.UUID | None = None,
+        document_version_id: uuid.UUID | None = None,
     ) -> None:
-        """Delete vector points scoped to a workspace and optional project/source."""
+        """Delete vector points scoped to a workspace and optional project/source/document/version."""
+        if not workspace_id:
+            raise AppError(
+                "workspace_id filter is mandatory for vector deletion.",
+                code="missing_workspace_filter",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
         client = self._get_client()
         if not client.collection_exists(self.collection_name):
             return
@@ -202,6 +233,17 @@ class QdrantStore:
         if source_id is not None:
             conditions.append(
                 FieldCondition(key="source_id", match=MatchValue(value=str(source_id)))
+            )
+        if document_id is not None:
+            conditions.append(
+                FieldCondition(key="document_id", match=MatchValue(value=str(document_id)))
+            )
+        if document_version_id is not None:
+            conditions.append(
+                FieldCondition(
+                    key="document_version_id",
+                    match=MatchValue(value=str(document_version_id)),
+                )
             )
 
         client.delete(

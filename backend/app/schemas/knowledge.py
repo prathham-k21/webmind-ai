@@ -22,6 +22,7 @@ class DataSourceRead(BaseModel):
     project_id: uuid.UUID
     url: str
     canonical_url: str
+    url_hash: str
     domain: str
     status: str
     created_at: datetime
@@ -35,9 +36,15 @@ class DocumentRead(BaseModel):
 
     id: uuid.UUID
     data_source_id: uuid.UUID
+    project_id: uuid.UUID
+    workspace_id: uuid.UUID
     canonical_url: str
+    url_hash: str
     title: str | None
     content_hash: str | None
+    active_version_id: uuid.UUID | None
     status: str
+    last_crawled_at: datetime | None
+    error_message: str | None
     created_at: datetime
     updated_at: datetime

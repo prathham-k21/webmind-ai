@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import (
     ADMIN_ROLES,
     get_current_user,
+    get_optional_object_storage,
     get_qdrant_store,
     get_workspace_with_member,
 )
@@ -17,6 +18,12 @@ from app.db.session import get_db
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceMember, WorkspaceRole
 from app.schemas.workspace import WorkspaceCreate, WorkspaceRead, WorkspaceUpdate
+from app.services.outbox_service import (
+    collect_snapshot_keys_for_scope,
+    enqueue_delete_outbox_event,
+    process_outbox_event,
+)
+from app.storage.base import ObjectStorage
 from app.vector_store.qdrant_store import QdrantStore
 
 logger = logging.getLogger("webmind.workspaces")
@@ -128,23 +135,26 @@ def delete_workspace(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     qdrant: QdrantStore = Depends(get_qdrant_store),
+    storage: ObjectStorage | None = Depends(get_optional_object_storage),
 ) -> Response:
-    """Delete a workspace (owner role required) and clean up scoped Qdrant vectors."""
+    """Delete a workspace (owner role required) and enqueue/process vector + snapshot cleanup."""
     workspace, _ = get_workspace_with_member(
         workspace_id=workspace_id,
         db=db,
         user=current_user,
         allowed_roles={WorkspaceRole.OWNER},
     )
+    storage_keys = collect_snapshot_keys_for_scope(db, workspace_id=workspace_id)
+    outbox = enqueue_delete_outbox_event(
+        db,
+        workspace_id=workspace_id,
+        storage_keys=storage_keys,
+        scope="workspace_delete",
+    )
     db.delete(workspace)
     db.commit()
 
-    try:
-        qdrant.delete_by_filter(workspace_id=workspace_id)
-    except Exception as exc:
-        logger.warning(
-            "Qdrant cleanup failed during workspace deletion",
-            extra={"workspace_id": str(workspace_id), "error": str(exc)},
-        )
+    process_outbox_event(db, outbox.id, qdrant=qdrant, storage=storage)
+    db.commit()
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)

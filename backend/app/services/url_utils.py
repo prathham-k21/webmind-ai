@@ -1,10 +1,16 @@
-"""URL validation and canonicalization helpers for data source registration."""
+"""URL validation, canonicalization, and SHA-256 hashing helpers."""
 
+import hashlib
 from urllib.parse import urlparse, urlunparse
 
 from fastapi import status
 
 from app.core.exceptions import AppError
+
+
+def compute_url_hash(canonical_url: str) -> str:
+    """Return a deterministic SHA-256 hex digest for safe PostgreSQL B-tree indexing."""
+    return hashlib.sha256(canonical_url.encode("utf-8")).hexdigest()
 
 
 def normalize_and_validate_url(raw_url: str) -> tuple[str, str, str]:
