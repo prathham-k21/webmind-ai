@@ -20,6 +20,7 @@ class ParsedSection:
     heading: str | None
     level: int
     paragraphs: list[str] = field(default_factory=list)
+    page_number: int | None = None
 
 
 @dataclass(frozen=True)

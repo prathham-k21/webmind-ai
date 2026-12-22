@@ -17,6 +17,15 @@ from app.models.knowledge import DataSource, Document
 from app.models.project import Project
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceMember, WorkspaceRole
+from app.rag.service import GroundedRAGService
+from app.retrieval.dense import DenseRetriever
+from app.retrieval.hybrid import HybridRetriever
+from app.retrieval.reranker import create_reranker_provider
+from app.retrieval.sparse import SparseBM25Retriever
+from app.embeddings.base import EmbeddingProvider
+from app.embeddings.sentence_transformers_provider import create_embedding_provider
+from app.llm.base import LLMProvider
+from app.llm.factory import create_llm_provider
 from app.storage.base import ObjectStorage
 from app.storage.s3 import create_object_storage
 from app.vector_store.qdrant_store import QdrantStore
@@ -229,3 +238,43 @@ def get_optional_object_storage(settings: Settings = Depends(get_settings)) -> O
         return create_object_storage(settings)
     except Exception:
         return None
+
+
+def get_embedding_provider(settings: Settings = Depends(get_settings)) -> EmbeddingProvider:
+    """Dependency returning the configured lazy-loaded local EmbeddingProvider."""
+    return create_embedding_provider(settings)
+
+
+def get_llm_provider(settings: Settings = Depends(get_settings)) -> LLMProvider:
+    """Dependency returning the configured LLMProvider (local Ollama default)."""
+    return create_llm_provider(settings)
+
+
+def get_hybrid_retriever(
+    settings: Settings = Depends(get_settings),
+    embedding_provider: EmbeddingProvider = Depends(get_embedding_provider),
+    qdrant_store: QdrantStore = Depends(get_qdrant_store),
+) -> HybridRetriever:
+    """Build HybridRetriever using default Dense + BM25 + RRF (reranker opt-in only)."""
+    dense = DenseRetriever(embedding_provider=embedding_provider, qdrant_store=qdrant_store)
+    sparse = SparseBM25Retriever(k1=settings.BM25_K1, b=settings.BM25_B)
+    reranker = create_reranker_provider(settings) if settings.RERANKER_ENABLED else None
+    return HybridRetriever.from_settings(
+        dense_retriever=dense,
+        sparse_retriever=sparse,
+        settings=settings,
+        reranker=reranker,
+    )
+
+
+def get_rag_service(
+    hybrid_retriever: HybridRetriever = Depends(get_hybrid_retriever),
+    llm_provider: LLMProvider = Depends(get_llm_provider),
+    settings: Settings = Depends(get_settings),
+) -> GroundedRAGService:
+    """Dependency wiring GroundedRAGService for grounded Q&A endpoints."""
+    return GroundedRAGService(
+        hybrid_retriever=hybrid_retriever,
+        llm_provider=llm_provider,
+        settings=settings,
+    )

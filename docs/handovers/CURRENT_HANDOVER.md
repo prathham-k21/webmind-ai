@@ -1,20 +1,23 @@
 # Current Handover
 
-**Completed Milestones:** M1 (`VERIFIED`), M2 (`VERIFIED`), M2 Database Architecture Audit (`COMPLETED`), **M3 (`VERIFIED` — Post-Migration `E:\DockerData\DockerDesktopWSL` Full Suite Passed)**  
-**Next Milestone:** M4 — Hybrid Retrieval (Dense + BM25 + RRF), Local Cross-Encoder Reranking & Passage Citations  
-**Repository:** `https://github.com/prathham-k21/webmind-ai.git` (`main`, latest pushed commit `47215ea`)
+**Completed Milestones:** M1 (`VERIFIED`), M2 (`VERIFIED`), M2 DB Audit (`COMPLETED`), M3 (`VERIFIED`), M4.1 (`VERIFIED`), M4.2 (`VERIFIED`), M4.3 (`VERIFIED` opt-in, `RERANKER_ENABLED=false`), M4.4 (`VERIFIED`), M4.5 (`VERIFIED`), **M4.6 — PDF Discovery, Bounded SSRF-Safe Download & Text Extraction (`VERIFIED`)**  
+**Active Strategy:** Lean Product-First Development (`Discover -> Understand -> Deliver`)  
+**Repository:** `https://github.com/prathham-k21/webmind-ai.git` (`main`, M4.1–M4.6 committed onto `main`)
 
-## 1. Completed Work (2026-12-22 — Post-Migration `E:` M3 Live Verification)
+## 1. Completed Work (2026-12-23 — M4.6 PDF Ingestion Integration)
 
-- **Docker Desktop Migration (`C:` -> `E:`):** Verified `CustomWslDistroDir = E:\DockerData\DockerDesktopWSL`, all existing images/5 persistent volumes intact, zero rebuilds required, and full M2 + prior M3 PostgreSQL (`0003_m3_ingestion_pipeline (head)`), Qdrant (`15` points), and MinIO (`14` objects) data preserved without loss.
-- **Post-Migration Live Integration & E2E Suite:**
-  - Verified PostgreSQL `0003` tables (4 new M3 tables) and constraints (`fk_documents_active_version_same_doc`, `uq_document_versions_id_document_id`, `uq_data_sources_project_url_hash`, `uq_documents_project_url_hash`).
-  - Verified **63/63** `pytest` inside `webmind-backend` against isolated PostgreSQL (`webmind_test`) and live Qdrant (`http://qdrant:6333`).
-  - Verified live MinIO CRUD round-trip (`put_object`, `exists`, `get_object`, `delete_object`) + live outbox retry backoff (`attempts=1 -> 2 FAILED -> include_failed=True COMPLETED`).
-  - Verified live default SSRF rejections (`422` for `127.0.0.1`, `localhost`, `169.254.169.254`, `10.0.0.1`), then ran full controlled E2E pipeline (`API -> PostgreSQL -> Redis -> Celery -> Playwright Chromium + Static -> MinIO + all-MiniLM-L6-v2 -> Qdrant`): `processed_pages=4`, `failed_pages=1` (`robots.txt`), unchanged dedup (`[1]`), changed v2 (`[2, 1]` + stale v1 vector deletion), single crawl, cancellation (`200`), source deletion (`204`, zero orphans), Bob workspace isolation (`403` / `0` Qdrant hits), and live Celery recovery (`processed=1, completed=1, finalized_jobs=1`).
-  - Verified container restart persistence (`docker compose restart postgres redis qdrant minio backend worker frontend`), container `all-MiniLM-L6-v2` metrics (`cpu`, `384`-dim, `6.538s` load, `0.061s`/`0.037s` batch=32, `966.48 MB` peak `VmHWM`), host `pytest` (**62 passed, 1 skipped**), frontend (`tsc --noEmit`, Vitest **2 passed**, `vite build`, `HTTP 200`), and `py_compile`.
+- **Configuration & Pure-Python PDF Dependency (`backend/requirements.txt`, `backend/app/core/config.py`, `.env.example`):**
+  - Added `pypdf>=5.0.0,<7.0.0` and validated `PDF_DOWNLOAD_ENABLED`, `PDF_MAX_DOWNLOAD_BYTES` (`20971520`), `PDF_DOWNLOAD_TIMEOUT_SECONDS` (`30.0`), `PDF_MAX_PAGES` (`200`), `PDF_MAX_EXTRACTED_CHARS` (`2000000`), and `PDF_MAX_PER_CRAWL` (`20`).
+- **SSRF-Safe Bounded PDF Fetch, Extraction & Crawl Integration (`backend/app/ingestion/pdf_extractor.py`, `crawler_policy.py`, `scraper.py`, `crawler.py`, `parser.py`, `chunker.py`, `services/ingestion_service.py`, `workers/crawl_tasks.py`):**
+  - Enabled `application/pdf` / `application/x-pdf` (plus `.pdf` path hints) through existing URL normalization, SSRF/redirect checks, robots/depth/page caps, streaming byte caps, `%PDF-` signature validation, HTML-disguised-as-PDF rejection (`pdf_disguised_html`), encrypted/corrupted/scanned-PDF refusal (`pdf_scanned_no_text`), Playwright bypass for binary PDFs, page-numbered `ParsedSection.page_number` chunking (`DocumentChunk.chunk_metadata`), MinIO `.pdf` archival, unchanged deduplication, v2 versioning, and outbox/Qdrant/MinIO deletion cleanup with **zero database migration needed** (`0005_m4_conversations (head)`).
+- **PDF Citation Page Metadata (`backend/app/rag/citations.py`, `rag/service.py`, `schemas/ask.py`, `api/routes/ask.py`):**
+  - Added optional `page_number` / `page_numbers` fields to `CitationItem` and `CitationResponse` (populated from `chunk_metadata` for PDF chunks, `None` / `[]` for HTML chunks) and optional `page="..."` attribute in `<evidence>` prompt blocks.
+- **Verification (`backend/tests/test_pdf_ingestion.py`):**
+  - **Docker Live Suite (`webmind_test` Postgres + Qdrant + MiniLM + Cross-Encoder):** **101 passed, 0 failed, 1 skipped** (`44.18s`).
+  - **Host SQLite Suite:** **96 passed, 0 failed, 6 skipped** (`37.65s`).
+  - **Alembic & Regressions:** `0005_m4_conversations (head)`, frontend `tsc --noEmit`, Vitest (`2/2`, `293ms`), `vite build` (`894ms`), and v1 `py_compile` all passed.
 
-## 2. Exact Next Task
+## 2. Exact Next Task (Awaiting Explicit Authorization)
 
-1. Review the post-migration doc updates (`git status -s`) and commit/push when desired.
-2. Begin **Milestone 4 — Hybrid Retrieval (Dense + BM25 + RRF), Local Cross-Encoder Reranking & Passage Citations** per `DEVELOPMENT_ROADMAP.md`.
+1. Rebuild `backend` and `worker` Docker Compose images before live worker/API runs so `pypdf>=5.0.0,<7.0.0` installs into the containers and Alembic upgrades `webmind` through `0005_m4_conversations`.
+2. Wait for explicit authorization before beginning **M5 — React Research Interface & Structured Report Export**.

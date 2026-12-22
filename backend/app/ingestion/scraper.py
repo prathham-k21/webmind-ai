@@ -13,8 +13,11 @@ from app.ingestion.crawler_policy import (
     CrawlPolicy,
     SSRFSecurityError,
     is_allowed_content_type,
+    is_pdf_content_type,
+    is_pdf_url_hint,
     validate_safe_url,
 )
+from app.ingestion.pdf_extractor import validate_pdf_signature
 
 
 @dataclass(frozen=True)
@@ -66,21 +69,29 @@ class StaticPageFetcher:
 
         headers = {
             "User-Agent": self.policy.user_agent,
-            "Accept": "text/html,application/xhtml+xml,text/plain,application/xml;q=0.9,*/*;q=0.8",
+            "Accept": (
+                "text/html,application/xhtml+xml,application/pdf,"
+                "text/plain,application/xml;q=0.9,*/*;q=0.8"
+            ),
         }
 
         for hop in range(self.policy.max_redirects + 1):
+            request_timeout = (
+                self.policy.pdf_download_timeout_seconds
+                if (self.policy.pdf_download_enabled and is_pdf_url_hint(current_url))
+                else self.policy.request_timeout_seconds
+            )
             try:
                 response = self.session.get(
                     current_url,
                     headers=headers,
-                    timeout=(self.policy.request_timeout_seconds, self.policy.request_timeout_seconds),
+                    timeout=(request_timeout, request_timeout),
                     allow_redirects=False,
                     stream=True,
                 )
             except requests.Timeout as exc:
                 raise AppError(
-                    f"Request timed out after {self.policy.request_timeout_seconds}s for {current_url}.",
+                    f"Request timed out after {request_timeout}s for {current_url}.",
                     code="crawl_timeout",
                     status_code=status.HTTP_504_GATEWAY_TIMEOUT,
                 ) from exc
@@ -118,18 +129,31 @@ class StaticPageFetcher:
                     )
 
                 content_type = str(response.headers.get("Content-Type", "text/html"))
-                if not is_allowed_content_type(content_type):
+                is_pdf_response = self.policy.pdf_download_enabled and (
+                    is_pdf_content_type(content_type, url=current_url)
+                    or is_pdf_url_hint(current_url)
+                )
+                if not is_allowed_content_type(
+                    content_type,
+                    allow_pdf=self.policy.pdf_download_enabled,
+                    url=current_url,
+                ):
                     raise SSRFSecurityError(
                         f"Unsupported Content-Type '{content_type}' rejected by crawl policy.",
                         code="unsupported_content_type",
                     )
 
+                max_bytes = (
+                    self.policy.pdf_max_download_bytes
+                    if is_pdf_response
+                    else self.policy.max_response_bytes
+                )
                 content_length = response.headers.get("Content-Length")
                 if content_length is not None:
                     try:
-                        if int(content_length) > self.policy.max_response_bytes:
+                        if int(content_length) > max_bytes:
                             raise SSRFSecurityError(
-                                f"Response exceeds maximum allowed size ({self.policy.max_response_bytes} bytes).",
+                                f"Response exceeds maximum allowed size ({max_bytes} bytes).",
                                 code="response_too_large",
                             )
                     except ValueError:
@@ -137,18 +161,35 @@ class StaticPageFetcher:
 
                 chunks: list[bytes] = []
                 total_bytes = 0
+                signature_verified = False
                 for chunk in response.iter_content(chunk_size=16384):
                     if not chunk:
                         continue
                     total_bytes += len(chunk)
-                    if total_bytes > self.policy.max_response_bytes:
+                    if total_bytes > max_bytes:
                         raise SSRFSecurityError(
-                            f"Response exceeded maximum allowed size ({self.policy.max_response_bytes} bytes).",
+                            f"Response exceeded maximum allowed size ({max_bytes} bytes).",
                             code="response_too_large",
                         )
                     chunks.append(chunk)
+                    if is_pdf_response and not signature_verified and total_bytes >= 1024:
+                        validate_pdf_signature(b"".join(chunks))
+                        signature_verified = True
 
                 raw_bytes = b"".join(chunks)
+                if is_pdf_response:
+                    if not signature_verified:
+                        validate_pdf_signature(raw_bytes)
+                    return FetchedPage(
+                        requested_url=raw_url,
+                        final_url=current_url,
+                        status_code=response.status_code,
+                        content_type="application/pdf",
+                        raw_bytes=raw_bytes,
+                        text="",
+                        extractor="pdf_download",
+                    )
+
                 encoding = response.encoding or "utf-8"
                 text = raw_bytes.decode(encoding, errors="replace")
                 return FetchedPage(

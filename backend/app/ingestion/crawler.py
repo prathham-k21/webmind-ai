@@ -8,8 +8,13 @@ import time
 from urllib.parse import urlparse
 
 from app.ingestion.browser import PlaywrightBrowserFetcher
-from app.ingestion.crawler_policy import CrawlPolicy
+from app.ingestion.crawler_policy import (
+    CrawlPolicy,
+    is_pdf_content_type,
+    is_pdf_url_hint,
+)
 from app.ingestion.parser import ParsedPage, needs_browser_rendering, parse_html_content
+from app.ingestion.pdf_extractor import parse_pdf_content
 from app.ingestion.robots import RobotsPolicyCache
 from app.ingestion.scraper import FetchedPage, StaticPageFetcher
 from app.ingestion.sitemap import discover_sitemap_urls
@@ -123,6 +128,7 @@ class WebsiteCrawler:
         results: list[CrawledDocumentResult] = []
         errors: dict[str, str] = {}
         cancelled = False
+        pdf_count = 0
 
         max_pages = 1 if crawl_mode == "single" else self.policy.max_pages
 
@@ -136,6 +142,20 @@ class WebsiteCrawler:
             if not is_domain_allowed(target_domain, allowed_domains):
                 continue
 
+            if is_pdf_url_hint(target_url):
+                if not self.policy.pdf_download_enabled:
+                    errors[target_url] = "PDF downloads are disabled by crawl policy."
+                    if on_progress:
+                        on_progress(len(seen_hashes), len(results), len(errors))
+                    continue
+                if pdf_count >= self.policy.pdf_max_per_crawl:
+                    errors[target_url] = (
+                        f"Skipped PDF: reached per-crawl PDF limit ({self.policy.pdf_max_per_crawl})."
+                    )
+                    if on_progress:
+                        on_progress(len(seen_hashes), len(results), len(errors))
+                    continue
+
             if not robots.is_allowed(target_url):
                 errors[target_url] = "Blocked by robots.txt policy."
                 if on_progress:
@@ -147,13 +167,28 @@ class WebsiteCrawler:
             try:
                 fetched = self._fetch_with_fallback(target_url)
                 final_canonical, final_hash, final_domain = normalize_crawl_url(fetched.final_url)
-                parsed = parse_html_content(
-                    fetched.text,
-                    source_url=final_canonical,
-                    content_type=fetched.content_type,
-                    allowed_domains=allowed_domains,
-                    extractor=fetched.extractor,
-                )
+                if is_pdf_content_type(fetched.content_type, url=final_canonical):
+                    if not self.policy.pdf_download_enabled:
+                        raise ValueError("PDF downloads are disabled by crawl policy.")
+                    if pdf_count >= self.policy.pdf_max_per_crawl:
+                        raise ValueError(
+                            f"Skipped PDF: reached per-crawl PDF limit ({self.policy.pdf_max_per_crawl})."
+                        )
+                    pdf_count += 1
+                    parsed = parse_pdf_content(
+                        fetched.raw_bytes,
+                        source_url=final_canonical,
+                        max_pages=self.policy.pdf_max_pages,
+                        max_extracted_chars=self.policy.pdf_max_extracted_chars,
+                    )
+                else:
+                    parsed = parse_html_content(
+                        fetched.text,
+                        source_url=final_canonical,
+                        content_type=fetched.content_type,
+                        allowed_domains=allowed_domains,
+                        extractor=fetched.extractor,
+                    )
                 results.append(
                     CrawledDocumentResult(
                         url=target_url,
@@ -168,6 +203,8 @@ class WebsiteCrawler:
 
                 if crawl_mode == "domain" and depth < self.policy.max_depth:
                     for link in parsed.links:
+                        if not self.policy.pdf_download_enabled and is_pdf_url_hint(link):
+                            continue
                         if len(seen_hashes) >= max_pages * 3:
                             break
                         link_canonical, link_hash, _ = normalize_crawl_url(link)

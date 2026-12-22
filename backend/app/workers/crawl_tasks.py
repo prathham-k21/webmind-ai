@@ -153,6 +153,12 @@ def execute_crawl_job(
                 allow_private_networks=settings.CRAWL_ALLOW_PRIVATE_NETWORKS,
                 user_agent=settings.CRAWL_USER_AGENT,
                 allowed_domains=frozenset({source_domain}),
+                pdf_download_enabled=settings.PDF_DOWNLOAD_ENABLED,
+                pdf_max_download_bytes=settings.PDF_MAX_DOWNLOAD_BYTES,
+                pdf_download_timeout_seconds=settings.PDF_DOWNLOAD_TIMEOUT_SECONDS,
+                pdf_max_pages=settings.PDF_MAX_PAGES,
+                pdf_max_extracted_chars=settings.PDF_MAX_EXTRACTED_CHARS,
+                pdf_max_per_crawl=settings.PDF_MAX_PER_CRAWL,
             )
             with (
                 StaticPageFetcher(policy) as static_fetcher,

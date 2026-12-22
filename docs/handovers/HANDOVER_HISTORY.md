@@ -1,5 +1,53 @@
 # Handover History
 
+## Session 11 — M4.6 PDF Discovery, Bounded SSRF-Safe Download & Text Extraction (2026-12-23)
+- **Baseline Commit:** `f556781` (`main`, uncommitted M4.1–M4.6 changes).
+- **Summary:**
+  - Added `pypdf>=5.0.0,<7.0.0` (`backend/requirements.txt`), validated `PDF_*` settings (`config.py`, `.env.example`), and created `backend/app/ingestion/pdf_extractor.py` enforcing `%PDF-` signature validation, HTML-disguised-as-PDF rejection, encrypted/corrupted handling, scanned/image-only detection (`pdf_scanned_no_text`), and page-numbered `ParsedPage` extraction within page/char caps.
+  - Integrated PDF discovery, MIME/extension checks, streaming size/timeout limits, `ParsedSection.page_number` chunking (`DocumentChunk.chunk_metadata`), MinIO `.pdf` archival, and deletion cleanup across the existing M3/M4 pipeline with zero schema migration (`0005_m4_conversations`), and exposed `page_number`/`page_numbers` on `CitationItem` and Ask `CitationResponse`.
+  - Added `backend/tests/test_pdf_ingestion.py` and verified **101 passed, 1 skipped** inside Docker (`webmind_test` Postgres + Qdrant + MiniLM + opt-in Cross-Encoder), **96 passed, 6 skipped** on host SQLite (`37.65s`), `alembic heads` (`0005_m4_conversations`), frontend `tsc`/`vitest`/`build`, and legacy v1 `py_compile`.
+  - **Final M4.6 Status:** **`VERIFIED`** (awaiting explicit authorization for M5).
+
+## Session 10 — M4.5 Question-Answering API & Lightweight Follow-Up Conversations (2026-12-23)
+- **Baseline Commit:** `f556781` (`main`, uncommitted M4.1–M4.5 changes).
+- **Summary:**
+  - Added `ResearchConversation` and `ResearchMessage` ORM models + Alembic migration `0005_m4_conversations`, extended `GroundedRAGService` with non-authoritative `<conversation_context>` follow-ups (`RAG_MAX_HISTORY_CHARS=1600`), added Pydantic Ask/SSE contracts (`backend/app/schemas/ask.py`), wired injectable dependencies (`backend/app/api/deps.py`), and exposed `POST /api/v1/ask` and `POST /api/v1/ask/stream` (`backend/app/api/routes/ask.py`, `backend/app/main.py`) enforcing JWT auth, tenant/project/source/conversation isolation, and 4-user-turn limit (`409` on turn 5).
+  - Verified **94 passed, 1 skipped** inside Docker (`webmind_test` Postgres + Qdrant + MiniLM + opt-in Cross-Encoder), **90 passed, 5 skipped** on host SQLite (`38.00s`), `alembic heads` (`0005_m4_conversations`), OpenAPI schema verification, frontend `tsc`/`vitest`/`build`, and legacy v1 `py_compile`.
+  - **Final M4.5 Status:** **`VERIFIED`** (awaiting explicit authorization for M4.6).
+
+## Session 9 — M4.4 Grounded RAG Generation & Citation Handling (2026-12-23)
+- **Baseline Commit:** `f556781` (`main`, uncommitted M4.1–M4.4 changes).
+- **Summary:**
+  - Implemented `backend/app/rag/` (`citations.py`, `service.py`, `__init__.py`) and validated `RAG_*` settings in `config.py` / `.env.example`, wiring `GroundedRAGService.answer()` and `answer_stream()` cleanly to `HybridRetriever.retrieve_with_trace()` and `LLMProvider` (`OllamaProvider` default, zero paid API keys).
+  - Enforced 1-based `CitationItem` mapping, strict inline `[k]` validation separating ID validity, claim coverage, and lexical overlap heuristics, XML-escaped `<evidence>` untrusted-data boundaries, deterministic empty-retrieval refusal without LLM invocation, optional `RAG_MIN_TOP_RRF_SCORE` handling, and post-generation streaming validation (`RAGStreamEvent`).
+  - Verified **89 passed, 1 skipped** inside Docker (live PostgreSQL 16 + live Qdrant `v1.13.4` + real MiniLM + opt-in Cross-Encoder), **85 passed, 5 skipped** on host SQLite (`34.88s`), **1/1** live Ollama `llama3.2:latest` grounded RAG smoke test (`11.50s`), frontend `tsc`/`vitest`/`build`, and v1 `py_compile`.
+  - **Final M4.4 Status:** **`VERIFIED`** (awaiting explicit authorization for M4.5).
+
+## Session 8 — M4.3 Local Cross-Encoder Reranking (2026-12-23)
+- **Baseline Commit:** `f556781` (`main`, uncommitted M4.1–M4.3 implementation and verification updates).
+- **Summary:**
+  - Implemented `backend/app/retrieval/reranker.py` (`RerankerProvider`, `LocalCrossEncoderReranker`, lazy singleton cache, CPU fallback, batching), validated settings in `config.py`/`.env.example`, extended `HybridRetriever` with bounded post-DB-validation reranking, `use_reranker=False` bypass, and transparent `fallback_rrf` error diagnostics while preserving original `rrf_score` and retrieval ranks.
+  - Verified **83 passed, 0 skipped** inside Docker (live PostgreSQL 16 + live Qdrant `v1.13.4` + real `all-MiniLM-L6-v2` + real `cross-encoder/ms-marco-MiniLM-L-6-v2`), **79 passed, 4 skipped** on host SQLite, Cross-Encoder cold/warm pool benchmarks (5/10/20 candidates, CPU memory `1110.03 MB` peak `VmHWM`), 4-way IR comparison (`dense_only`, `sparse_only`, `hybrid_rrf`, `hybrid_rrf_ce`), frontend `tsc`/`vitest`/`build`, and v1 `py_compile`.
+  - **Final M4.3 Status:** **`VERIFIED`** (subsequently aligned to the lean product roadmap: Hybrid Dense + BM25 + RRF set as default with `RERANKER_ENABLED=false`; **83/83** Docker live and **79 passed, 4 skipped** host re-verified; awaiting explicit authorization for M4.4).
+
+## Session 7 — M4.2 Hybrid Retrieval Fusion (RRF) (2026-12-23)
+- **Baseline Commit:** `f556781` (`main`, uncommitted M4.1+M4.2 implementation and verification updates).
+- **Summary:**
+  - Implemented `backend/app/retrieval/fusion.py` (`reciprocal_rank_fusion()`), `backend/app/retrieval/hybrid.py` (`HybridRetriever`, `retrieve_with_trace()`), `HybridCandidateTrace` / `HybridRetrievalTrace` / `HybridRetrievalResult` in `types.py`, and validated RRF settings in `config.py` / `.env.example`.
+  - Enforced authoritative PostgreSQL active-version hydration after fusion so stale versions, deleted chunks, or cross-workspace/project/source candidates are dropped cleanly (`dropped_invalid_count` tracked).
+  - Verified **77 passed, 0 skipped** inside Docker (live PostgreSQL 16 + live Qdrant `v1.13.4` + real 384-dim `all-MiniLM-L6-v2`), **74 passed, 3 skipped** on host SQLite, live 20-query IR benchmark (`hybrid_rrf`: `R@5=1.0000`, `R@10=1.0000`, `MRR@10=1.0000`, `NDCG@10=1.0000`, `med=68.49ms`, `p95=72.85ms`), frontend `tsc`/`vitest`/`build`, and legacy v1 `py_compile`.
+  - **Final M4.2 Status:** **`VERIFIED`** (`M4 Overall: IN PROGRESS`, awaiting authorization for M4.3).
+
+## Session 6 — M4.1 Retrieval Foundation (2026-12-22)
+- **Baseline Commit:** `f556781` (`main`, uncommitted M4.1 implementation and verification updates).
+- **Summary:**
+  - Implemented M4.1 foundation only (strictly excluding RRF, Cross-Encoder, RAG generation, citations, conversation rewriting, API routes, and Ask UI):
+    - `backend/alembic/versions/0004_m4_hybrid_retrieval.py` (`ix_documents_ws_active_version`, PostgreSQL-only `GENERATED ALWAYS` `tsvector` `search_vector` + GIN index).
+    - Extended `QdrantStore.search()` with `MatchAny` `source_ids` filter and empty-list short-circuit; added retrieval config fields in `backend/app/core/config.py`.
+    - Created `backend/app/retrieval/` (`types.py`, `hydration.py`, `dense.py`, `sparse.py`) enforcing corpus-wide `(N, avgdl, df(t))` BM25 scoring with PostgreSQL/Python `[a-z0-9]+` tokenizer parity, active-version hydration (`Document.active_version_id == DocumentChunk.document_version_id`), and strict workspace/project/source isolation.
+  - Added `backend/tests/test_retrieval_foundation.py` (8 unit + live PostgreSQL/Qdrant/`all-MiniLM-L6-v2` integration tests, including `>256-char` `0004` generated-column parity fix verified against PostgreSQL 16) and verified **71 passed, 0 skipped** inside Docker (`webmind_test` + live Qdrant `http://qdrant:6333` + `RUN_REAL_EMBEDDING_TESTS=1`), **68 passed, 3 skipped** on host SQLite, BM25 baseline across 1k (`68.92ms`/`56.25ms`), 10k (`739.80ms`/`526.56ms`), and 20k (`1399.42ms`/`937.00ms`) chunks, `alembic heads` (`0004_m4_hybrid_retrieval`), frontend `tsc`/`vitest`/`build`, and legacy v1 `py_compile`.
+  - **Final M4.1 Status:** **`VERIFIED`** (`M4 Overall: IN PROGRESS`).
+
 ## Session 5 — Post-Migration (`E:`) Live M3 Final Verification (2026-12-22)
 - **Baseline Commit:** `47215ea` (`main`).
 - **Summary:**

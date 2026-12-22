@@ -49,58 +49,23 @@ This roadmap defines the eight-milestone plan to evolve WebMind AI from the v1 S
 
 ---
 
-## Milestone 4 (Week 4): Hybrid Retrieval, Reranking & Passage Citations
-- **Objectives:** Upgrade naive dense retrieval to Hybrid RAG (Dense + BM25 + RRF), integrate Cross-Encoder reranking, and attach passage-level offsets/citations.
-- **Deliverables:**
-  - BM25 sparse indexing/scoring combined with Qdrant dense search via Reciprocal Rank Fusion (RRF).
-  - Local Cross-Encoder reranker service with CPU fallback and CUDA detection.
-  - Passage schema storing source URL, title, chunk index, character spans, and relevance scores.
-  - Retrieval unit/integration tests verifying hybrid ranking and citation payloads.
-- **Acceptance Criteria:** Retrieval returns fused, reranked passages with deterministic source citations.
+## Milestone 4 (Week 4): Hybrid Retrieval & Grounded Answer Generation
+- **M4.1 — Retrieval Foundation (`VERIFIED`):** Dense Qdrant retrieval + PostgreSQL corpus-wide BM25 (`0004_m4_hybrid_retrieval`) + active-version hydration & isolation.
+- **M4.2 — Hybrid Retrieval Fusion (`VERIFIED`):** Deterministic Reciprocal Rank Fusion (RRF, default strategy) + retrieval diagnostics.
+- **M4.3 — Optional Local Cross-Encoder Reranking (`VERIFIED`):** `LocalCrossEncoderReranker` implemented as an opt-in capability (`RERANKER_ENABLED=false` by default).
+- **M4.4 — Grounded RAG Generation & Citation Handling (`VERIFIED`):** Grounded prompting wired to `LLMProvider` (local Ollama default), configurable insufficient-evidence refusal policy, and strict passage-level citation ID/coverage validation.
+- **M4.5 — Question-Answering API & Lightweight Follow-Up Conversations (`VERIFIED`):** Authenticated workspace-scoped `/api/v1/ask` & `/api/v1/ask/stream` (SSE) endpoints with PostgreSQL `ResearchConversation`/`ResearchMessage` persistence (`0005_m4_conversations`) enforcing a 4-user-turn limit cleanly.
+- **M4.6 — PDF Discovery, Download & Text Extraction (`VERIFIED`):** Reused existing URL normalization, SSRF redirect guards, MinIO archival, `DocumentVersion` / `DocumentChunk`, transactional outbox, and Hybrid RRF pipeline with `pypdf` page-aware extraction (`pdf_extractor.py`), `PDF_*` limits, `%PDF-` / HTML-disguise / scanned-PDF checks, and PDF `page_number`/`page_numbers` citation metadata.
 - **Dependencies:** M3.
 
 ---
 
-## Milestone 5 (Week 5): Grounded Conversational Research & Provider Abstraction
-- **Objectives:** Build persistent conversational threads, streaming/structured answers via `LLMProvider` (local Ollama default + optional verified free hosted adapters), and inline citation rendering in the React UI.
-- **Deliverables:**
-  - RAG generation & streaming wired strictly to `LLMProvider` (`generate()` / `generate_stream()`) with zero paid key requirement.
-  - Conversation & message persistence models + endpoints.
-  - Grounded prompting enforcing passage-level `[citation]` markers and refusal on insufficient evidence.
-  - Frontend chat workspace with interactive citation inspector.
-- **Acceptance Criteria:** Multi-turn conversations persist in PostgreSQL, cite exact retrieved passages, and gracefully handle insufficient context or provider errors.
-- **Dependencies:** M4.
+## Milestone 5 (Lean Product Track): React Research Interface & Report Export (`PLANNED`)
+- **Objectives:** Deliver a clean, demonstrable end-to-end React research workspace UI (URL ingestion, Ask Q&A with clickable passage citations, follow-up questions) and structured research report generation + PDF export using existing infrastructure and local `LLMProvider`.
+- **Dependencies:** M4.4–M4.6.
 
 ---
 
-## Milestone 6 (Week 6): Controlled Agentic Multi-Source Research & Verification
-- **Objectives:** Implement LangGraph-orchestrated multi-step research workflows with budget/step guardrails, cross-source contradiction detection, and evidence verification.
-- **Deliverables:**
-  - LangGraph research state machine (plan -> retrieve/crawl -> synthesize -> verify).
-  - Contradiction detection & claim-to-evidence verification pass.
-  - Execution trace storage and UI progress/trace panel.
-- **Acceptance Criteria:** Agent executes bounded multi-source queries, flags conflicting claims across sources, and links every claim to verified evidence.
+## Milestone 6 (Lean Product Track): E2E Testing, Bug Fixing & Portfolio Readiness (`PLANNED`)
+- **Objectives:** Complete end-to-end regression verification (`Discover -> Understand -> Deliver`), fix discovered UX/backend defects, finalize documentation, preserve legacy v1, and confirm zero mandatory paid API dependencies.
 - **Dependencies:** M5.
-
----
-
-## Milestone 7 (Week 7): Research Reports, Exports & Automated Evaluation
-- **Objectives:** Generate structured research reports with export formats (Markdown, JSON, PDF/HTML) and establish Ragas + pytest evaluation gates.
-- **Deliverables:**
-  - Report builder & export endpoints (stored in S3-compatible storage).
-  - Ragas evaluation suite (faithfulness, answer relevance, context precision/recall) wired to `LLMProvider` plus local compact/quantized model benchmark suite covering factual QA, multi-doc synthesis, citations, contradiction handling, insufficient evidence, long-context, JSON output, and agentic planning.
-  - Frontend report viewer and download controls.
-- **Acceptance Criteria:** Users can generate and export cited research reports; evaluation suite runs reproducibly and reports baseline metrics.
-- **Dependencies:** M6.
-
----
-
-## Milestone 8 (Week 8): Security Hardening, Observability, CI/CD & v1 Deprecation Plan
-- **Objectives:** Add authentication/authorization, rate limiting, SSRF protections, OpenTelemetry tracing/metrics, GitHub Actions CI/CD, and finalize v1->v2 migration documentation.
-- **Deliverables:**
-  - Auth/RBAC or workspace access controls + SSRF/URL validation hardening.
-  - OpenTelemetry instrumentation across FastAPI, Celery, PostgreSQL, Redis, and Qdrant.
-  - GitHub Actions workflow running lint, typecheck, pytest, and frontend build.
-  - Production Docker Compose hardening and v1 retirement checklist.
-- **Acceptance Criteria:** CI pipeline passes end-to-end; telemetry emits traces/metrics; security checks pass; release readiness verified.
-- **Dependencies:** M7.

@@ -176,18 +176,22 @@ class StructureAwareChunker:
         document_version_id: uuid.UUID,
         version_number: int,
     ) -> ChunkDraft:
+        metadata: dict[str, Any] = {
+            "document_id": str(document_id),
+            "document_version_id": str(document_version_id),
+            "version_number": version_number,
+            "source_title": parsed.title,
+            "canonical_url": parsed.canonical_url,
+            "section_heading": section.heading,
+            "heading_level": section.level,
+        }
+        if section.page_number is not None:
+            metadata["page_number"] = section.page_number
+            metadata["page_numbers"] = [section.page_number]
         return ChunkDraft(
             chunk_index=chunk_index,
             text=text,
             token_count=estimate_token_count(text),
             content_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
-            metadata={
-                "document_id": str(document_id),
-                "document_version_id": str(document_version_id),
-                "version_number": version_number,
-                "source_title": parsed.title,
-                "canonical_url": parsed.canonical_url,
-                "section_heading": section.heading,
-                "heading_level": section.level,
-            },
+            metadata=metadata,
         )

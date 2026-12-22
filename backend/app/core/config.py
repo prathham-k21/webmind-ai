@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -72,6 +72,35 @@ class Settings(BaseSettings):
     EMBEDDING_BATCH_SIZE: int = Field(default=32, ge=1, le=512)
     RERANKER_MODEL: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
+    # M4.1 Retrieval foundation configuration
+    RETRIEVAL_DENSE_TOP_K: int = Field(default=20, ge=1, le=200)
+    RETRIEVAL_SPARSE_TOP_K: int = Field(default=20, ge=1, le=200)
+    BM25_K1: float = Field(default=1.5, ge=0.1, le=5.0)
+    BM25_B: float = Field(default=0.75, ge=0.0, le=1.0)
+
+    # M4.2 Hybrid retrieval fusion (RRF) configuration
+    RETRIEVAL_RRF_K: int = Field(default=60, ge=1, le=1000)
+    RETRIEVAL_DENSE_WEIGHT: float = Field(default=1.0, ge=0.0, le=100.0)
+    RETRIEVAL_SPARSE_WEIGHT: float = Field(default=1.0, ge=0.0, le=100.0)
+    RETRIEVAL_RERANK_CANDIDATE_LIMIT: int = Field(default=20, ge=1, le=200)
+
+    # M4.3 Local Cross-Encoder reranking configuration (optional; disabled by default)
+    RERANKER_ENABLED: bool = False
+    RERANKER_DEVICE: Literal["auto", "cpu", "cuda"] = "auto"
+    RERANKER_BATCH_SIZE: int = Field(default=16, ge=1, le=256)
+    RERANKER_TOP_K: int = Field(default=5, ge=1, le=100)
+    RERANKER_FALLBACK_ON_ERROR: bool = True
+
+    # M4.4 Grounded RAG generation & citation validation configuration
+    RAG_MAX_CONTEXT_PASSAGES: int = Field(default=5, ge=1, le=20)
+    RAG_MAX_CONTEXT_CHARS: int = Field(default=6000, ge=500, le=32000)
+    RAG_MIN_TOP_RRF_SCORE: float | None = Field(default=None, ge=0.0, le=10.0)
+    RAG_INSUFFICIENT_EVIDENCE_ENABLED: bool = True
+
+    # M4.5 Follow-up conversation limits
+    ASK_MAX_USER_TURNS: int = Field(default=4, ge=1, le=10)
+    RAG_MAX_HISTORY_CHARS: int = Field(default=1600, ge=200, le=8000)
+
     # Redis & Celery background worker configuration
     REDIS_URL: str = "redis://localhost:6379/0"
     CELERY_BROKER_URL: str | None = None
@@ -92,6 +121,14 @@ class Settings(BaseSettings):
     CRAWL_RESPECT_ROBOTS: bool = True
     CRAWL_ALLOW_PRIVATE_NETWORKS: bool = False
     CRAWL_USER_AGENT: str = "WebMindAI-Crawler/2.0 (+https://github.com/prathham-k21/webmind-ai)"
+
+    # PDF discovery, bounded download, and text extraction (M4.6)
+    PDF_DOWNLOAD_ENABLED: bool = True
+    PDF_MAX_DOWNLOAD_BYTES: int = Field(default=20_971_520, ge=1024, le=104_857_600)
+    PDF_DOWNLOAD_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0.0, le=300.0)
+    PDF_MAX_PAGES: int = Field(default=200, ge=1, le=2000)
+    PDF_MAX_EXTRACTED_CHARS: int = Field(default=2_000_000, ge=1000, le=20_000_000)
+    PDF_MAX_PER_CRAWL: int = Field(default=20, ge=0, le=200)
 
     # Structure-aware chunking
     CHUNK_SIZE_TOKENS: int = Field(default=350, ge=50, le=4096)
@@ -136,6 +173,15 @@ class Settings(BaseSettings):
         if "://" not in value:
             raise ValueError("DATABASE_URL must be a valid connection URI containing '://'.")
         return value
+
+    @model_validator(mode="after")
+    def validate_rrf_weights(self) -> "Settings":
+        """Ensure at least one hybrid retrieval signal weight is strictly positive."""
+        if self.RETRIEVAL_DENSE_WEIGHT + self.RETRIEVAL_SPARSE_WEIGHT <= 0.0:
+            raise ValueError(
+                "At least one of RETRIEVAL_DENSE_WEIGHT or RETRIEVAL_SPARSE_WEIGHT must be > 0."
+            )
+        return self
 
 
 @lru_cache

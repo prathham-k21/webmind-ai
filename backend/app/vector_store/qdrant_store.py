@@ -10,6 +10,7 @@ from qdrant_client.models import (
     Distance,
     FieldCondition,
     Filter,
+    MatchAny,
     MatchValue,
     PayloadSchemaType,
     PointStruct,
@@ -171,6 +172,7 @@ class QdrantStore:
         workspace_id: uuid.UUID,
         query_vector: list[float],
         project_id: uuid.UUID | None = None,
+        source_ids: list[uuid.UUID] | None = None,
         limit: int = 5,
     ):
         """Search vectors with mandatory workspace_id and embedding_model filters."""
@@ -180,6 +182,9 @@ class QdrantStore:
                 code="missing_workspace_filter",
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
+
+        if source_ids is not None and len(source_ids) == 0:
+            return []
 
         self.ensure_collection()
         conditions = [
@@ -191,6 +196,13 @@ class QdrantStore:
         if project_id is not None:
             conditions.append(
                 FieldCondition(key="project_id", match=MatchValue(value=str(project_id)))
+            )
+        if source_ids is not None:
+            conditions.append(
+                FieldCondition(
+                    key="source_id",
+                    match=MatchAny(any=[str(source_id) for source_id in source_ids]),
+                )
             )
 
         response = self._get_client().query_points(

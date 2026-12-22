@@ -7,6 +7,7 @@ import uuid
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routes.ask import router as ask_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.crawl_jobs import router as crawl_jobs_router
 from app.api.routes.documents import router as documents_router
@@ -71,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(sources_router, prefix=resolved_settings.API_V1_PREFIX)
     application.include_router(documents_router, prefix=resolved_settings.API_V1_PREFIX)
     application.include_router(crawl_jobs_router, prefix=resolved_settings.API_V1_PREFIX)
+    application.include_router(ask_router, prefix=resolved_settings.API_V1_PREFIX)
 
     return application
 

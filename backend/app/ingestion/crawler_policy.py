@@ -48,6 +48,11 @@ _ALLOWED_CONTENT_TYPES = (
     "text/xml",
 )
 
+_PDF_CONTENT_TYPES = (
+    "application/pdf",
+    "application/x-pdf",
+)
+
 
 class SSRFSecurityError(AppError):
     """Raised when a URL violates SSRF, scheme, IP, or crawl security policies."""
@@ -76,6 +81,12 @@ class CrawlPolicy:
     allow_private_networks: bool = False
     user_agent: str = "WebMindAI-Crawler/2.0"
     allowed_domains: frozenset[str] = field(default_factory=frozenset)
+    pdf_download_enabled: bool = True
+    pdf_max_download_bytes: int = 20_971_520
+    pdf_download_timeout_seconds: float = 30.0
+    pdf_max_pages: int = 200
+    pdf_max_extracted_chars: int = 2_000_000
+    pdf_max_per_crawl: int = 20
 
 
 def _is_unsafe_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -110,12 +121,42 @@ def is_blocked_executable_url(url: str) -> bool:
     return any(path.endswith(ext) for ext in _BLOCKED_EXTENSIONS)
 
 
-def is_allowed_content_type(content_type: str | None) -> bool:
-    """Verify HTTP Content-Type is a supported text/HTML/XML document format."""
+def is_pdf_url_hint(url: str) -> bool:
+    """Return True if URL path explicitly ends with .pdf."""
+    return urlparse(url).path.lower().endswith(".pdf")
+
+
+def is_pdf_content_type(
+    content_type: str | None,
+    *,
+    url: str | None = None,
+) -> bool:
+    """Identify PDF responses via MIME type or explicit .pdf URL with generic binary MIME."""
+    if not content_type:
+        return bool(url and is_pdf_url_hint(url))
+    mime = content_type.split(";", 1)[0].strip().lower()
+    if mime in _PDF_CONTENT_TYPES:
+        return True
+    if mime == "application/octet-stream" and url and is_pdf_url_hint(url):
+        return True
+    return False
+
+
+def is_allowed_content_type(
+    content_type: str | None,
+    *,
+    allow_pdf: bool = False,
+    url: str | None = None,
+) -> bool:
+    """Verify HTTP Content-Type is a supported text/HTML/XML or enabled PDF document format."""
     if not content_type:
         return True
     mime = content_type.split(";", 1)[0].strip().lower()
-    return mime in _ALLOWED_CONTENT_TYPES
+    if mime in _ALLOWED_CONTENT_TYPES:
+        return True
+    if allow_pdf and is_pdf_content_type(content_type, url=url):
+        return True
+    return False
 
 
 def validate_safe_url(

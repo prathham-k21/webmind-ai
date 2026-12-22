@@ -1,5 +1,6 @@
 """ORM models package. Import models here so Alembic discovers metadata."""
 
+from app.models.conversation import ResearchConversation, ResearchMessage
 from app.models.ingestion import (
     CrawlJob,
     CrawlJobStatus,
@@ -23,6 +24,8 @@ __all__ = [
     "DocumentVersion",
     "OutboxStatus",
     "Project",
+    "ResearchConversation",
+    "ResearchMessage",
     "SystemProbe",
     "User",
     "VectorCleanupOutbox",

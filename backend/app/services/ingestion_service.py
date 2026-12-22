@@ -120,8 +120,13 @@ def ingest_crawled_page(
         + 1
     )
 
-    # Upload raw HTML/text snapshot to S3-compatible object storage before committing DB row
-    ext = "html" if "html" in crawled.fetched.content_type else "txt"
+    # Upload raw HTML/PDF/text snapshot to S3-compatible object storage before committing DB row
+    if "pdf" in crawled.fetched.content_type:
+        ext = "pdf"
+    elif "html" in crawled.fetched.content_type:
+        ext = "html"
+    else:
+        ext = "txt"
     snapshot_key = build_snapshot_key(
         workspace_id=workspace_id,
         document_id=document.id,
