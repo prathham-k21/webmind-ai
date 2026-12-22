@@ -53,4 +53,5 @@ def run_outbox_reconciliation(
             limit=limit or settings.OUTBOX_BATCH_SIZE,
             workspace_id=workspace_id,
             include_failed=include_failed,
+            stale_processing_seconds=settings.OUTBOX_PROCESSING_TIMEOUT_SECONDS,
         )

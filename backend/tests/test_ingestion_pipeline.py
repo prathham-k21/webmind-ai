@@ -285,10 +285,14 @@ def test_outbox_retry_backoff_and_reconciliation_after_qdrant_outage(migrated_db
 def test_execute_crawl_job_end_to_end_and_idempotency(
     migrated_db_url: str, monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setattr(
-        "socket.getaddrinfo",
-        lambda _h, port, *_a, **_k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))],
-    )
+    real_getaddrinfo = socket.getaddrinfo
+
+    def _dns_lookup(host: str, port: int, *args, **kwargs):
+        if str(host).endswith("example.com"):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr("socket.getaddrinfo", _dns_lookup)
     engine = build_engine(migrated_db_url)
     SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
     user_id, ws_id, proj_id, src_id = _seed_project_and_source(SessionLocal)
@@ -521,5 +525,95 @@ def test_outbox_skips_in_flight_events_and_deletes_storage_keys(migrated_db_url:
 
     assert not storage.exists(snap_key)
     assert qdrant.search(workspace_id=ws_id, query_vector=[0.1, 0.2, 0.3, 0.4], limit=5) == []
+
+    engine.dispose()
+
+
+def test_reconcile_recovers_abandoned_processing_outbox_and_stuck_indexing_jobs(
+    migrated_db_url: str,
+):
+    from datetime import UTC, datetime, timedelta
+
+    engine = build_engine(migrated_db_url)
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+    user_id, ws_id, proj_id, src_id = _seed_project_and_source(SessionLocal)
+
+    storage = InMemoryObjectStorage()
+    chunker = StructureAwareChunker(chunk_size_tokens=100, overlap_tokens=20)
+    embedder = _DeterministicEmbedder()
+    qdrant = QdrantStore(
+        url=":memory:",
+        collection_name="recovery_test",
+        embedding_model=embedder.model_name,
+        embedding_dimension=embedder.dimension,
+        client=QdrantClient(":memory:"),
+    )
+
+    with session_scope(SessionLocal) as db:
+        out = ingest_crawled_page(
+            db,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            source_id=src_id,
+            crawled=_make_crawled(
+                "<html><body><h1>Recover</h1><p>Stale lease recovery content.</p></body></html>"
+            ),
+            storage=storage,
+            chunker=chunker,
+            embedding_model=embedder.model_name,
+        )
+        # Simulate worker claiming PROCESSING and crashing 10 minutes ago
+        ev = db.scalar(
+            select(VectorCleanupOutbox).where(VectorCleanupOutbox.id == out.outbox_event_id)
+        )
+        ev.status = OutboxStatus.PROCESSING.value
+        ev.updated_at = datetime.now(UTC) - timedelta(minutes=10)
+
+        # Simulate CrawlJob stuck in INDEXING for 10 minutes + DataSource in indexing
+        stuck_job = CrawlJob(
+            source_id=src_id,
+            project_id=proj_id,
+            workspace_id=ws_id,
+            requested_by=user_id,
+            crawl_mode="single",
+            max_depth=0,
+            max_pages=1,
+            status=CrawlJobStatus.INDEXING.value,
+            progress=90,
+            total_pages=1,
+            processed_pages=1,
+            failed_pages=0,
+            started_at=datetime.now(UTC) - timedelta(minutes=11),
+            updated_at=datetime.now(UTC) - timedelta(minutes=10),
+        )
+        src = db.scalar(select(DataSource).where(DataSource.id == src_id))
+        src.status = "indexing"
+        db.add(stuck_job)
+        db.flush()
+        stuck_job_id = stuck_job.id
+
+    with session_scope(SessionLocal) as db:
+        stats = reconcile_pending_outbox(
+            db,
+            qdrant=qdrant,
+            embedder=embedder,
+            storage=storage,
+            workspace_id=ws_id,
+            stale_processing_seconds=300,
+            stale_job_seconds=300,
+        )
+        assert stats["processed"] == 1
+        assert stats["completed"] == 1
+        assert stats["finalized_jobs"] == 1
+
+    with session_scope(SessionLocal) as db:
+        healed_job = db.scalar(select(CrawlJob).where(CrawlJob.id == stuck_job_id))
+        healed_src = db.scalar(select(DataSource).where(DataSource.id == src_id))
+        healed_doc = db.scalar(select(Document).where(Document.id == out.document_id))
+        assert healed_job.status == CrawlJobStatus.COMPLETED.value
+        assert healed_job.progress == 100
+        assert healed_job.completed_at is not None
+        assert healed_src.status == "indexed"
+        assert healed_doc.status == "indexed"
 
     engine.dispose()

@@ -107,6 +107,7 @@ class Settings(BaseSettings):
     # Outbox processing
     OUTBOX_BATCH_SIZE: int = Field(default=50, ge=1, le=500)
     OUTBOX_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=20)
+    OUTBOX_PROCESSING_TIMEOUT_SECONDS: int = Field(default=300, ge=30, le=3600)
 
     @property
     def resolved_celery_broker_url(self) -> str:

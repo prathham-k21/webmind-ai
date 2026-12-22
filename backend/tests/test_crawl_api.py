@@ -7,10 +7,15 @@ from fastapi.testclient import TestClient
 import pytest
 
 
-def _public_dns_lookup(host: str, port: int, *_args, **_kwargs):
+_REAL_GETADDRINFO = socket.getaddrinfo
+
+
+def _public_dns_lookup(host: str, port: int, *args, **kwargs):
     if host in ("localhost", "127.0.0.1"):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
-    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+    if str(host).endswith("example.com"):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+    return _REAL_GETADDRINFO(host, port, *args, **kwargs)
 
 
 def _auth_user(client: TestClient, email: str) -> dict:

@@ -1,5 +1,14 @@
 # Handover History
 
+## Session 4 — M3 Final Live Verification & Milestone Closure (2026-12-22)
+- **Baseline Commit:** `bf18495` (local uncommitted fixes & closure docs ready for review/commit).
+- **Summary:**
+  - Brought up all 7 Docker Compose services (`postgres`, `redis`, `qdrant`, `minio`/`minio-init`, `backend`, `worker`, `frontend`) on Docker Desktop (`29.10.2`); fixed Playwright driver `libatomic1` in `backend/Dockerfile` and Chainguard MinIO `mc ready` healthcheck in `docker-compose.yml`.
+  - Verified PostgreSQL `0003_m3_ingestion_pipeline (head)` (12 tables, 33 constraints including deferrable composite `fk_documents_active_version_same_doc`, 50 indexes), Redis `PING`, Celery `inspect ping/registered`, MinIO bucket creation, and `/api/v1/system/ingestion-health` = `ok`.
+  - Fixed stale-vector cleanup gap (`PageIngestionOutcome.cleanup_outbox_event_id` wired into `crawl_tasks.py`), Phase 6 recovery (`OUTBOX_PROCESSING_TIMEOUT_SECONDS=300` lease reclamation + `reconcile_stuck_indexing_jobs()`), and DNS mock scoping for live TCP PostgreSQL tests.
+  - Executed **63/63** `pytest` tests inside Docker against live PostgreSQL (`webmind_test`) and live Qdrant (`http://qdrant:6333`), **62 passed, 1 skipped** host `pytest`, frontend `tsc --noEmit` + **2 passed** Vitest + `vite build`, full live E2E crawl (`StaticPageFetcher` + real Chromium Playwright + MinIO + `all-MiniLM-L6-v2` + Qdrant + Celery recovery), SSRF rejection, workspace isolation, deletion lifecycle, and persistence across `docker compose restart`.
+  - Marked **M3 `VERIFIED`**; then gracefully stopped all WebMind containers (`docker compose stop`, preserving all 5 volumes: `postgres_data`, `qdrant_data`, `redis_data`, `minio_data`, `hf_cache`) to pause for Docker Desktop storage migration from `C:` to `E:`.
+
 ## Session 3 — M2 Database Audit, M3 Implementation & Security Audit (2026-12-11)
 - **Summary:**
   - Completed M2 Database Architecture Audit (`docs/audits/M2_DATABASE_ARCHITECTURE_AUDIT.md`) with SQLite FK enforcement and Qdrant search/delete fixes.

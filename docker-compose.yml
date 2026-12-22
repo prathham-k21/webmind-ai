@@ -30,6 +30,7 @@ x-backend-env: &backend-env
   LLM_CONTEXT_WINDOW: ${LLM_CONTEXT_WINDOW:-8192}
   LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60.0}
   HF_HOME: /app/.cache/huggingface
+  CRAWL_ALLOW_PRIVATE_NETWORKS: ${CRAWL_ALLOW_PRIVATE_NETWORKS:-false}
 
 services:
   postgres:
@@ -86,7 +87,7 @@ services:
     volumes:
       - minio_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000 && printf \"GET /minio/health/live HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3 && grep -q \"200\" <&3'"]
+      test: ["CMD-SHELL", "mc --config-dir /tmp/.mc alias set hc http://127.0.0.1:9000 \"$$MINIO_ROOT_USER\" \"$$MINIO_ROOT_PASSWORD\" >/dev/null && mc --config-dir /tmp/.mc ready hc >/dev/null"]
       interval: 5s
       timeout: 5s
       retries: 10

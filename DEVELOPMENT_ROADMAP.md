@@ -34,7 +34,7 @@ This roadmap defines the eight-milestone plan to evolve WebMind AI from the v1 S
 
 ---
 
-## Milestone 3 (Week 3): Asynchronous Crawling & Ingestion Pipeline — IN PROGRESS (Code & Unit Suite Complete; Live Container Gate Pending Docker Desktop)
+## Milestone 3 (Week 3): Asynchronous Crawling & Ingestion Pipeline — VERIFIED
 - **Objectives:** Implement Celery + Redis background workers, Playwright + BeautifulSoup extraction with SSRF protections, S3-compatible raw content archival, immutable document versioning, structure-aware chunking, local Sentence Transformers embeddings, persistent Qdrant chunk indexing, and transactional outbox reconciliation.
 - **Deliverables:**
   - Alembic `0003_m3_ingestion_pipeline` adding `url_hash` deduplication indexes and `crawl_jobs`, `document_versions`, `document_chunks`, and `vector_cleanup_outbox` tables.

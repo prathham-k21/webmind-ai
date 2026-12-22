@@ -202,6 +202,8 @@ def execute_crawl_job(
                 )
                 if outcome.outbox_event_id is not None:
                     outbox_ids.append(outcome.outbox_event_id)
+                if outcome.cleanup_outbox_event_id is not None:
+                    outbox_ids.append(outcome.cleanup_outbox_event_id)
 
             ingest_job.status = CrawlJobStatus.INDEXING.value
             ingest_job.progress = 90

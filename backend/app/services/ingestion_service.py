@@ -33,6 +33,7 @@ class PageIngestionOutcome:
     outbox_event_id: uuid.UUID | None
     created_new_version: bool
     chunk_count: int
+    cleanup_outbox_event_id: uuid.UUID | None = None
 
 
 def compute_content_hash(text: str) -> str:
@@ -192,19 +193,21 @@ def ingest_crawled_page(
     )
     db.add(outbox_upsert)
 
+    cleanup_outbox_id: uuid.UUID | None = None
     if previous_version_id is not None and previous_version_id != new_version.id:
-        db.add(
-            VectorCleanupOutbox(
-                operation_type="delete",
-                workspace_id=workspace_id,
-                project_id=project_id,
-                source_id=source_id,
-                document_id=document.id,
-                document_version_id=previous_version_id,
-                payload={"scope": "superseded_version"},
-                status=OutboxStatus.PENDING.value,
-            )
+        cleanup_outbox = VectorCleanupOutbox(
+            operation_type="delete",
+            workspace_id=workspace_id,
+            project_id=project_id,
+            source_id=source_id,
+            document_id=document.id,
+            document_version_id=previous_version_id,
+            payload={"scope": "superseded_version"},
+            status=OutboxStatus.PENDING.value,
         )
+        db.add(cleanup_outbox)
+        db.flush()
+        cleanup_outbox_id = cleanup_outbox.id
 
     document.active_version_id = new_version.id
     document.content_hash = content_hash
@@ -219,4 +222,5 @@ def ingest_crawled_page(
         outbox_event_id=outbox_upsert.id,
         created_new_version=True,
         chunk_count=len(chunk_rows),
+        cleanup_outbox_event_id=cleanup_outbox_id,
     )

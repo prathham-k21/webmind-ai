@@ -4,17 +4,19 @@ from datetime import UTC, datetime, timedelta
 import logging
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.embeddings.base import EmbeddingProvider
 from app.models.ingestion import (
+    CrawlJob,
+    CrawlJobStatus,
     DocumentChunk,
     DocumentVersion,
     OutboxStatus,
     VectorCleanupOutbox,
 )
-from app.models.knowledge import Document
+from app.models.knowledge import DataSource, Document
 from app.storage.base import ObjectStorage
 from app.vector_store.qdrant_store import QdrantStore, VectorChunkRecord
 
@@ -150,6 +152,19 @@ def _execute_outbox_operation(
     raise ValueError(f"Unsupported outbox operation_type '{event.operation_type}'.")
 
 
+def _is_stale_processing(
+    event: VectorCleanupOutbox,
+    *,
+    now: datetime,
+    timeout_seconds: int,
+) -> bool:
+    """Return True if a PROCESSING event exceeded its lease timeout and may be reclaimed."""
+    ref_time = event.updated_at or event.created_at
+    if ref_time is None:
+        return False
+    return _to_utc(ref_time) <= now - timedelta(seconds=timeout_seconds)
+
+
 def process_outbox_event(
     db: Session,
     event_id: uuid.UUID,
@@ -158,8 +173,9 @@ def process_outbox_event(
     embedder: EmbeddingProvider | None = None,
     storage: ObjectStorage | None = None,
     include_failed: bool = False,
+    stale_processing_seconds: int = 300,
 ) -> VectorCleanupOutbox | None:
-    """Claim and process one outbox event with row locking and bounded backoff retries."""
+    """Claim and process one outbox event with row locking, lease recovery, and backoff."""
     event = db.scalar(
         select(VectorCleanupOutbox)
         .where(VectorCleanupOutbox.id == event_id)
@@ -167,16 +183,24 @@ def process_outbox_event(
     )
     if event is None or event.status == OutboxStatus.COMPLETED.value:
         return event
+    now = datetime.now(UTC)
     if event.status == OutboxStatus.PROCESSING.value:
-        return event
+        if not _is_stale_processing(
+            event, now=now, timeout_seconds=stale_processing_seconds
+        ):
+            return event
+        logger.warning(
+            "Reclaiming stale PROCESSING outbox event after lease expiry",
+            extra={"event_id": str(event.id), "stale_seconds": stale_processing_seconds},
+        )
     if event.status == OutboxStatus.FAILED.value:
         if not include_failed:
             return event
         event.attempts = 0
         event.status = OutboxStatus.PENDING.value
 
-    now = datetime.now(UTC)
     event.status = OutboxStatus.PROCESSING.value
+    event.updated_at = now
     db.flush()
 
     try:
@@ -215,6 +239,71 @@ def process_outbox_event(
     return event
 
 
+def reconcile_stuck_indexing_jobs(
+    db: Session,
+    *,
+    workspace_id: uuid.UUID | None = None,
+    stale_job_seconds: int = 300,
+) -> int:
+    """Finalize CrawlJobs stuck in indexing or deferred completion once outbox upserts finish."""
+    now = datetime.now(UTC)
+    stale_cutoff = now - timedelta(seconds=stale_job_seconds)
+
+    job_stmt = select(CrawlJob).where(
+        or_(
+            CrawlJob.status == CrawlJobStatus.INDEXING.value,
+            (CrawlJob.status == CrawlJobStatus.COMPLETED.value) & (CrawlJob.progress == 95),
+        )
+    )
+    if workspace_id is not None:
+        job_stmt = job_stmt.where(CrawlJob.workspace_id == workspace_id)
+
+    candidates = db.scalars(job_stmt).all()
+    finalized = 0
+    for job in candidates:
+        if job.status == CrawlJobStatus.INDEXING.value:
+            ref_time = job.updated_at or job.started_at or job.created_at
+            if ref_time is not None and _to_utc(ref_time) > stale_cutoff:
+                continue
+
+        pending_upsert = db.scalar(
+            select(VectorCleanupOutbox.id)
+            .where(
+                VectorCleanupOutbox.source_id == job.source_id,
+                VectorCleanupOutbox.operation_type == "upsert",
+                VectorCleanupOutbox.status.in_(
+                    [
+                        OutboxStatus.PENDING.value,
+                        OutboxStatus.PROCESSING.value,
+                        OutboxStatus.FAILED.value,
+                    ]
+                ),
+            )
+            .limit(1)
+        )
+        if pending_upsert is not None:
+            continue
+
+        job.status = CrawlJobStatus.COMPLETED.value
+        job.progress = 100
+        if job.completed_at is None:
+            job.completed_at = now
+        if (
+            job.error_message
+            == "Crawled and stored snapshots; Qdrant vector indexing deferred to outbox retry."
+        ):
+            job.error_message = None
+
+        source = db.scalar(select(DataSource).where(DataSource.id == job.source_id))
+        if source is not None and source.status == "indexing":
+            source.status = "indexed"
+        finalized += 1
+
+    if finalized:
+        db.flush()
+    return finalized
+
+
 def reconcile_pending_outbox(
     db: Session,
     *,
@@ -224,16 +313,25 @@ def reconcile_pending_outbox(
     limit: int = 50,
     workspace_id: uuid.UUID | None = None,
     include_failed: bool = False,
+    stale_processing_seconds: int = 300,
+    stale_job_seconds: int = 300,
 ) -> dict[str, int]:
-    """Reconcile due pending (and optionally failed) outbox events."""
+    """Reconcile due pending, stale processing, and optionally failed outbox events."""
     now = datetime.now(UTC)
+    stale_cutoff = now - timedelta(seconds=stale_processing_seconds)
     allowed_statuses = [OutboxStatus.PENDING.value]
     if include_failed:
         allowed_statuses.append(OutboxStatus.FAILED.value)
 
     stmt = (
         select(VectorCleanupOutbox)
-        .where(VectorCleanupOutbox.status.in_(allowed_statuses))
+        .where(
+            or_(
+                VectorCleanupOutbox.status.in_(allowed_statuses),
+                (VectorCleanupOutbox.status == OutboxStatus.PROCESSING.value)
+                & (VectorCleanupOutbox.updated_at <= stale_cutoff),
+            )
+        )
         .order_by(VectorCleanupOutbox.created_at.asc())
         .limit(limit)
     )
@@ -243,11 +341,18 @@ def reconcile_pending_outbox(
         stmt = stmt.with_for_update(skip_locked=True)
 
     events = db.scalars(stmt).all()
-    counts = {"processed": 0, "completed": 0, "retrying": 0, "failed": 0}
+    counts = {
+        "processed": 0,
+        "completed": 0,
+        "retrying": 0,
+        "failed": 0,
+        "finalized_jobs": 0,
+    }
 
     for event in events:
         if (
-            not include_failed
+            event.status == OutboxStatus.PENDING.value
+            and not include_failed
             and event.next_retry_at is not None
             and _to_utc(event.next_retry_at) > now
         ):
@@ -261,6 +366,7 @@ def reconcile_pending_outbox(
             embedder=embedder,
             storage=storage,
             include_failed=include_failed,
+            stale_processing_seconds=stale_processing_seconds,
         )
         if updated is None:
             continue
@@ -271,4 +377,9 @@ def reconcile_pending_outbox(
         else:
             counts["retrying"] += 1
 
+    counts["finalized_jobs"] = reconcile_stuck_indexing_jobs(
+        db,
+        workspace_id=workspace_id,
+        stale_job_seconds=stale_job_seconds,
+    )
     return counts

@@ -1,30 +1,23 @@
 # WebMind AI 2.0 — Known Issues & Technical Limitations
 
-**Last Updated:** 2026-12-11
+**Last Updated:** 2026-12-22
 
-## 1. M3 Open Blockers & Environment Conditions
+## 1. Security Audit Findings & Residual Limitations
 
-1. **Live Container E2E Suite Deferred:** Full `docker compose up --build -d` build was stopped by the user (`stop for now verify and push on github`) before live PostgreSQL (`0003`), Redis, Celery worker, MinIO, Qdrant, and real `all-MiniLM-L6-v2` execution. M3 remains **`IN PROGRESS` (`READY WITH CONDITIONS`)** until the live container suite runs.
-2. **Docker Hub MinIO Image Removal Resolved in Compose:** `minio/minio` and `minio/mc` failed with `pull access denied`. Updated `docker-compose.yml` to use `cgr.dev/chainguard/minio:latest` (UID `65532`, bundled `mc`, `/dev/tcp` HTTP healthcheck). Note that host bind-mounts on Linux would require UID `65532` ownership; named Docker volume `minio_data` is configured in Compose.
-3. **Host `boto3` Installation Timeout:** Installing `boto3` directly in the Windows host Python environment timed out fetching `botocore` from PyPI; `S3ObjectStorage` imports `boto3` lazily so host tests pass with `InMemoryObjectStorage`, while Docker builds install `boto3`.
-4. **Live Sentence Transformers Weight Download Not Yet Run:** Standard unit tests use deterministic test doubles; real `all-MiniLM-L6-v2` load/embedding latency must still be measured inside the container (`hf_cache` volume).
+1. **Celery & Backend Running as Container `root` (`uid=0`):**
+   - Verified `id` -> `uid=0(root) gid=0(root)` in `webmind-worker` (and `webmind-backend`), emitting Celery's root-user security warning. Both `/app/.cache/huggingface` and `/root/.cache/ms-playwright` are owned by `root:root`.
+   - **Security Implication:** Because `webmind-worker` parses untrusted external HTML/JS in headless Chromium (`playwright`) and loads HuggingFace artifacts, an RCE or sandbox escape inside the worker would possess container root privileges and access to runtime secrets (`DATABASE_URL`, `S3_SECRET_KEY`, `JWT_SECRET_KEY`).
+   - **Mitigation Path (M8 Hardening):** Run `backend` and `worker` as a non-root UID (`USER appuser`, shared `/opt/pw-browsers` via `PLAYWRIGHT_BROWSERS_PATH`, `chown` on `hf_cache`, and `--uid`).
+2. **SSRF / DNS Rebinding TOCTOU Window:** `validate_safe_url()` validates scheme, credentials, blocked extensions, hostnames, IPv4/IPv6/mapped-IPv4 ranges, DNS resolution, manual redirect hops, and Playwright subrequest routes, **but DNS is not socket-pinned inside `urllib3` or Chromium**. Short-TTL DNS rebinding between DNS validation and socket connect, Chromium DNS prefetch/WebRTC side-channels, and post-render byte caps (`page.content()`) remain residual risks requiring an egress HTTP proxy/network firewall in M8/production.
+3. **Stale Outbox & Job Reclamation Scheduling:** Lease recovery (`OUTBOX_PROCESSING_TIMEOUT_SECONDS=300` and `reconcile_stuck_indexing_jobs()`) is verified via `POST /api/v1/system/outbox/reconcile` and Celery `reconcile_outbox_task`, but Celery Beat periodic triggers are intentionally deferred unless required in later milestones.
 
-## 2. Phase 2 Security & Concurrency Audit Findings
+## 2. Environment & Dependency Observations
 
-1. **SSRF / DNS Rebinding Residual Risk (TOCTOU):** `validate_safe_url()` validates DNS resolution before `requests.Session.get()` / Playwright `page.goto()` and re-validates every redirect hop, **but neither `urllib3` nor Chromium pins TCP sockets strictly to the pre-validated IP**. A short-TTL DNS rebinding attack between DNS check and socket connect, or Playwright side-channels (DNS prefetch/WebRTC) and post-render byte limit enforcement (`page.content()`), remain residual risks unless isolated behind an egress proxy/network firewall in M8/production.
-2. **Crash Between Outbox Completion & CrawlJob Completion:** If a worker commits `VectorCleanupOutbox` completion (`vec_db`) and crashes before committing `CrawlJob.status = COMPLETED` (`done_db`), the `CrawlJob` row remains in `indexing` (which blocks concurrent re-enqueue until cancelled or cleared).
-3. **Outbox Concurrency Fixed:** Added `.with_for_update()` row locking and `PROCESSING` skip guard in `outbox_service.py` / `crawl_tasks.py`, PostgreSQL `SKIP LOCKED` in `reconcile_pending_outbox()`, and `.astimezone(UTC)` retry timestamp handling.
-4. **Object Storage Deletion & Active Version FK Fixed:** Added snapshot `storage_key` cleanup into deletion outbox events (`workspaces.py`, `projects.py`, `sources.py`) and composite deferrable FK `fk_documents_active_version_same_doc` (`0003` + models). Note: if S3/MinIO cleanup inside `process_outbox_event` fails because MinIO is down, deletion stays retryable via `VectorCleanupOutbox`.
+1. **Host vs Container Tooling:** On Windows host, `boto3` timed out downloading from PyPI (lazy-imported so host tests pass; installed inside Docker images), `npm.cmd`/`npx.cmd` are required under PowerShell execution policy, and existing M1/M2 `.env` / `postgres_data` password alignment (`ALTER USER`) is required if credentials rotate against an initialized volume.
+2. **Qdrant Client vs Server Minor Version Warning:** `qdrant-client 1.21.0` emits a compatibility warning against `qdrant/qdrant:v1.13.4` (`all operations passed cleanly`).
+3. **Pytest Warnings (25 in Docker / 23 on host):** `HTTP_422_UNPROCESSABLE_ENTITY` deprecation warning in Starlette (`>=1.0`) and `SentenceTransformer.get_sentence_embedding_dimension()` `FutureWarning`.
+4. **CPU Mode in Container:** Docker Desktop VM without GPU passthrough selects `device="cpu"` (`all-MiniLM-L6-v2` verified at `57ms`/`38ms` per 32-chunk batch).
 
-## 3. Existing WebMind AI v1 Issues & Limitations (Preserved Untouched)
+## 3. Existing WebMind AI v1 Limitations (Preserved Untouched)
 
-1. **Ephemeral In-Memory Qdrant (`src/vector_db.py`):** Loses indexed state on restart.
-2. **Playwright Unused (`src/scraper.py`):** Only uses `requests.get`.
-3. **Dense-Only Top-5 Retrieval (`src/engine.py`):** Lacks BM25/RRF/Cross-Encoder and citations.
-4. **Paid Cloud API Coupling (`src/engine.py`):** Relies on `google-genai` (`GEMINI_API_KEY`).
-
-## 4. Minor Warnings & Environment Notes
-
-- **Pytest Warnings (23):** `HTTP_422_UNPROCESSABLE_ENTITY` deprecation warning in Starlette `>=1.0`, and local Qdrant payload index `UserWarning`.
-- **Windows PowerShell Execution Policy:** Use `npm.cmd` and `npx.cmd` in `frontend/`.
-- **Existing Postgres Password Sync Note:** If reusing an existing M2 `webmind-ai_postgres_data` Docker volume alongside a newly generated `.env` `POSTGRES_PASSWORD`, align the DB role password (`ALTER USER`) or recreate the dev volume before launching Compose.
+- Ephemeral in-memory Qdrant (`src/vector_db.py`), static-only `requests` scraping (`src/scraper.py`), dense-only retrieval, and `GEMINI_API_KEY` coupling (`src/engine.py`).
