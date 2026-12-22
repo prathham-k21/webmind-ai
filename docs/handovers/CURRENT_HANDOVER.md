@@ -1,30 +1,20 @@
 # Current Handover
 
-**Completed Milestones:** M1 (`VERIFIED`), M2 (`VERIFIED`), M2 Database Architecture Audit (`COMPLETED`), M3 (`VERIFIED` prior to Docker storage migration pause; post-migration smoke check pending)  
-**Operational Pause:** Containers gracefully stopped via `docker compose stop` on 2026-12-22 for Docker Desktop storage migration (`C:` -> `E:`).  
-**Repository:** `https://github.com/prathham-k21/webmind-ai.git` (`main`, last pushed commit `bf18495` + local uncommitted verification fixes & docs)
+**Completed Milestones:** M1 (`VERIFIED`), M2 (`VERIFIED`), M2 Database Architecture Audit (`COMPLETED`), **M3 (`VERIFIED` — Post-Migration `E:\DockerData\DockerDesktopWSL` Full Suite Passed)**  
+**Next Milestone:** M4 — Hybrid Retrieval (Dense + BM25 + RRF), Local Cross-Encoder Reranking & Passage Citations  
+**Repository:** `https://github.com/prathham-k21/webmind-ai.git` (`main`, latest pushed commit `47215ea`)
 
-## 1. Completed Work (2026-12-22 — M3 Live Verification & Closure)
+## 1. Completed Work (2026-12-22 — Post-Migration `E:` M3 Live Verification)
 
-- **Infrastructure & Docker Fixes:**
-  - Added `libatomic1` to [backend/Dockerfile](../../backend/Dockerfile) and separated `pip install` and `playwright install --with-deps chromium` layers.
-  - Updated MinIO healthcheck in [docker-compose.yml](../../docker-compose.yml) to use built-in `mc ready` (Chainguard `minio` image lacks `grep`) and exposed `CRAWL_ALLOW_PRIVATE_NETWORKS` env override (`false` default).
-  - Non-destructively aligned existing `webmind-postgres` role password with `.env` (`ALTER USER`), preserving all M2 data and Docker volumes.
-- **Confirmed Defects Fixed & Tested:**
-  - **Stale Vector Cleanup ([ingestion_service.py](../../backend/app/services/ingestion_service.py), [crawl_tasks.py](../../backend/app/workers/crawl_tasks.py)):** Returned `cleanup_outbox_event_id` on `PageIngestionOutcome` so `execute_crawl_job` immediately processes `superseded_version` Qdrant delete events when a document updates to a new version.
-  - **Live DB DNS Mock Scoping ([test_crawl_api.py](../../backend/tests/test_crawl_api.py), [test_ingestion_pipeline.py](../../backend/tests/test_ingestion_pipeline.py)):** Scoped `socket.getaddrinfo` patches strictly to `example.com` domains so `psycopg` resolves Docker's `postgres` host over TCP cleanly.
-  - **Phase 6 Crash Recovery:** Verified stale `PROCESSING` outbox lease reclamation (`OUTBOX_PROCESSING_TIMEOUT_SECONDS=300`) and `reconcile_stuck_indexing_jobs()` live via Celery `reconcile_outbox_task`.
+- **Docker Desktop Migration (`C:` -> `E:`):** Verified `CustomWslDistroDir = E:\DockerData\DockerDesktopWSL`, all existing images/5 persistent volumes intact, zero rebuilds required, and full M2 + prior M3 PostgreSQL (`0003_m3_ingestion_pipeline (head)`), Qdrant (`15` points), and MinIO (`14` objects) data preserved without loss.
+- **Post-Migration Live Integration & E2E Suite:**
+  - Verified PostgreSQL `0003` tables (4 new M3 tables) and constraints (`fk_documents_active_version_same_doc`, `uq_document_versions_id_document_id`, `uq_data_sources_project_url_hash`, `uq_documents_project_url_hash`).
+  - Verified **63/63** `pytest` inside `webmind-backend` against isolated PostgreSQL (`webmind_test`) and live Qdrant (`http://qdrant:6333`).
+  - Verified live MinIO CRUD round-trip (`put_object`, `exists`, `get_object`, `delete_object`) + live outbox retry backoff (`attempts=1 -> 2 FAILED -> include_failed=True COMPLETED`).
+  - Verified live default SSRF rejections (`422` for `127.0.0.1`, `localhost`, `169.254.169.254`, `10.0.0.1`), then ran full controlled E2E pipeline (`API -> PostgreSQL -> Redis -> Celery -> Playwright Chromium + Static -> MinIO + all-MiniLM-L6-v2 -> Qdrant`): `processed_pages=4`, `failed_pages=1` (`robots.txt`), unchanged dedup (`[1]`), changed v2 (`[2, 1]` + stale v1 vector deletion), single crawl, cancellation (`200`), source deletion (`204`, zero orphans), Bob workspace isolation (`403` / `0` Qdrant hits), and live Celery recovery (`processed=1, completed=1, finalized_jobs=1`).
+  - Verified container restart persistence (`docker compose restart postgres redis qdrant minio backend worker frontend`), container `all-MiniLM-L6-v2` metrics (`cpu`, `384`-dim, `6.538s` load, `0.061s`/`0.037s` batch=32, `966.48 MB` peak `VmHWM`), host `pytest` (**62 passed, 1 skipped**), frontend (`tsc --noEmit`, Vitest **2 passed**, `vite build`, `HTTP 200`), and `py_compile`.
 
-## 2. Verified Live Results
+## 2. Exact Next Task
 
-- **Docker Live Suite (`webmind_test` + `http://qdrant:6333`):** **63 passed, 0 failed, 0 skipped** (`15.34s`).
-- **Host `pytest` Suite:** **62 passed, 1 skipped** (`30.88s`).
-- **Controlled Live E2E Pipeline:** Verified domain crawl (including real Playwright `/spa` rendering & `robots.txt` blocking), unchanged deduplication, v2 versioning + stale v1 vector deletion, single crawl, cancellation, source deletion across PostgreSQL/Qdrant/MinIO, Bob workspace isolation, and survival across full `docker compose restart`.
-- **Container Real Embeddings:** `sentence-transformers/all-MiniLM-L6-v2` (`cpu`, `384`-dim, `6.625s` load, `0.057s`/`0.038s` per batch=32, `959.4 MB` peak `VmHWM`).
-- **Frontend & v1 Checks:** `tsc --noEmit` exit `0`, Vitest **2 passed**, `vite build` exit `0`, `FRONTEND_HTTP=200`, `py_compile` exit `0`.
-
-## 3. Exact Next Task
-
-1. After Docker Desktop storage migration from `C:` to `E:` finishes, run `docker compose start` (or `docker compose up -d` without `-v`) and verify `docker compose ps`, `docker volume ls`, `/api/v1/system/ingestion-health`, and PostgreSQL/MinIO/Qdrant data continuity on the migrated storage path.
-2. Review `git status -s` and commit/push the M3 verification fixes and docs when ready.
-3. Proceed to **Milestone 4 (Hybrid Retrieval, Cross-Encoder Reranking & Passage Citations)** per `DEVELOPMENT_ROADMAP.md` (preserving `LLMProvider` and M1–M3 boundaries).
+1. Review the post-migration doc updates (`git status -s`) and commit/push when desired.
+2. Begin **Milestone 4 — Hybrid Retrieval (Dense + BM25 + RRF), Local Cross-Encoder Reranking & Passage Citations** per `DEVELOPMENT_ROADMAP.md`.

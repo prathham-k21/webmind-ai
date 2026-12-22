@@ -7,7 +7,7 @@
 ## 1. Repository Audit Summary & Canonical Identity
 
 - **Branch:** `main` (tracking `origin/main` at `https://github.com/prathham-k21/webmind-ai.git`)
-- **Latest Commit:** `bf18495` (`feat: implement WebMind AI 2.0 M3 crawling/ingestion pipeline, audit fixes, and docs`) + uncommitted live verification fixes & documentation updates
+- **Latest Commit:** `47215ea` (`fix: verify WebMind AI 2.0 M3 live pipeline, crash recovery, and handover docs`; post-migration `E:` verification & handover docs updated locally)
 - **Existing v1 Codebase:** Intact (`app.py`, `src/`), compiling cleanly (`python -m py_compile` exit `0`).
 
 ## 2. Capability Matrix (Separated by Verification State)
@@ -27,8 +27,8 @@
 - **Celery + Redis + Worker Recovery:** Independent `webmind-worker` container (`celery@86306955b9f7`) connected to Redis (`PONG`), registering 4 tasks, disposing inherited SQLAlchemy pools on `ForkPoolWorker` init, reclaiming stale `PROCESSING` outbox events (`OUTBOX_PROCESSING_TIMEOUT_SECONDS=300`), and finalizing stuck `INDEXING` crawl jobs (`reconcile_stuck_indexing_jobs()`).
 - **SSRF-Hardened Crawler + Playwright (`backend/app/ingestion/`):** Verified live API SSRF blocking (`422` for `127.0.0.1`, `localhost`, `169.254.169.254`, `10.0.0.1` with default `CRAWL_ALLOW_PRIVATE_NETWORKS=false`). Verified controlled local site domain crawl (`/` + `/about` via sitemap + `/docs` + `/spa` via headless Chromium `PlaywrightBrowserFetcher`), `robots.txt` blocking, and external link exclusion.
 - **MinIO Object Storage, Versioning & Outbox Cleanup:** `cgr.dev/chainguard/minio:latest` + `minio-init` created `webmind-raw-snapshots`. Verified unchanged content deduplication (`[1]` version kept), changed content versioning (`[2, 1]` snapshots kept in MinIO while `cleanup_outbox_event_id` triggers immediate Qdrant deletion of stale v1 vectors), and source deletion removing PostgreSQL + Qdrant + MinIO objects cleanly.
-- **Real Local Embeddings & Persistent Qdrant:** Container `sentence-transformers/all-MiniLM-L6-v2` verified (`device=cpu`, `dim=384`, `6.625s` load, `0.057s` first batch=32, `0.038s` warm batch=32, `959.4 MB` peak `VmHWM`) and live Qdrant cosine retrieval with strict workspace isolation.
-- **Live Integration, Restart Persistence & Regressions:** **63/63** `pytest` passed inside Docker against live PostgreSQL (`webmind_test`) + live Qdrant (`http://qdrant:6333`); **62 passed, 1 skipped** on host SQLite; frontend `tsc --noEmit`, Vitest (**2/2**), `vite build`, and live `http://localhost:5173` (`HTTP 200`) passed; all data survived `docker compose restart postgres redis qdrant minio backend worker frontend`.
+- **Real Local Embeddings & Persistent Qdrant:** Verified on migrated `E:` Docker storage (`E:\DockerData\DockerDesktopWSL`): `sentence-transformers/all-MiniLM-L6-v2` (`device=cpu`, `dim=384`, `6.538s` load, `0.061s` first batch=32, `0.037s` warm batch=32, `966.48 MB` peak `VmHWM`) and live Qdrant cosine retrieval with strict workspace isolation.
+- **Live Integration, Restart Persistence & Regressions:** **63/63** `pytest` passed inside Docker against live PostgreSQL (`webmind_test`) + live Qdrant (`http://qdrant:6333`); **62 passed, 1 skipped** on host SQLite; frontend `tsc --noEmit`, Vitest (**2/2**), `vite build`, and live `http://localhost:5173` (`HTTP 200`) passed; all data survived storage migration (`C:` -> `E:`) and `docker compose restart postgres redis qdrant minio backend worker frontend`.
 
 ### Planned (M4–M8)
 

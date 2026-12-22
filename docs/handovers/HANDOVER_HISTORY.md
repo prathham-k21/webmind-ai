@@ -1,5 +1,12 @@
 # Handover History
 
+## Session 5 — Post-Migration (`E:`) Live M3 Final Verification (2026-12-22)
+- **Baseline Commit:** `47215ea` (`main`).
+- **Summary:**
+  - Verified Docker Desktop WSL migration (`CustomWslDistroDir = E:\DockerData\DockerDesktopWSL`), preserved all 5 persistent volumes and existing PostgreSQL/Qdrant/MinIO datasets, and restored all 7 runtime services without rebuilding images.
+  - Re-ran and passed all post-migration M3 verification checks on `E:`: **63/63** Docker live `pytest` (`webmind_test` PostgreSQL + live Qdrant), live MinIO CRUD & outbox backoff/retry, default SSRF blocking (`422`), full controlled E2E crawl (`StaticPageFetcher` + Playwright Chromium + MinIO + `all-MiniLM-L6-v2` + Qdrant), dedup + v2 versioning + stale v1 cleanup, single crawl + cancellation + deletion lifecycle, workspace isolation, Celery stale `PROCESSING` & stuck `INDEXING` recovery, container restart persistence, container `all-MiniLM-L6-v2` latency (`6.538s` load, `0.061s`/`0.037s` batch=32, `966.48 MB` `VmHWM`), host `pytest` (**62 passed, 1 skipped**), frontend (`tsc --noEmit`, **2 passed** Vitest, `vite build`, `HTTP 200`), and `py_compile`.
+  - **Final M3 Status:** **`VERIFIED`**.
+
 ## Session 4 — M3 Final Live Verification & Milestone Closure (2026-12-22)
 - **Baseline Commit:** `bf18495` (local uncommitted fixes & closure docs ready for review/commit).
 - **Summary:**
