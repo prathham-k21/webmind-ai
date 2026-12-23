@@ -1,13 +1,15 @@
 """Grounded Question-Answering and lightweight follow-up conversation routes (M4.5)."""
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 import json
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -18,6 +20,7 @@ from app.api.deps import (
 )
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError
+from app.core.security import enforce_ask_rate_limit
 from app.db.session import get_db
 from app.models.conversation import ResearchConversation, ResearchMessage
 from app.models.user import User
@@ -29,6 +32,8 @@ from app.schemas.ask import (
     AskResponse,
     CitationResponse,
     CitationValidationResponse,
+    ConversationDetailResponse,
+    ConversationMessageRead,
     LLMMetadataResponse,
     RetrievalMetadataResponse,
 )
@@ -39,7 +44,7 @@ router = APIRouter(prefix="/ask", tags=["ask"])
 
 _STREAM_OPENAPI_DESCRIPTION = (
     "Server-Sent Events (`text/event-stream`) stream emitting:\n"
-    "- `start`: `{\"conversation_id\", \"turn_number\", \"max_turns\"}`\n"
+    "- `start`: `{\"conversation_id\", \"turn_number\"}`\n"
     "- `chunk`: `{\"delta\", \"accumulated_text\", \"citations_validated\": false}` "
     "(incremental unvalidated text)\n"
     "- `final`: serialized `AskResponse` JSON with validated citations (`citations_validated: true`)\n"
@@ -56,7 +61,6 @@ def _to_ask_response(
     result: RAGAnswerResult,
     conversation_id: uuid.UUID,
     turn_number: int,
-    max_turns: int,
 ) -> AskResponse:
     trace = result.retrieval_trace
     val = result.citation_validation
@@ -96,7 +100,7 @@ def _to_ask_response(
         ),
         conversation_id=conversation_id,
         turn_number=turn_number,
-        remaining_turns=max(0, max_turns - turn_number),
+        remaining_turns=None,
         retrieval_metadata=RetrievalMetadataResponse(
             dense_candidate_count=trace.dense_candidate_count,
             sparse_candidate_count=trace.sparse_candidate_count,
@@ -162,7 +166,7 @@ def _validate_and_load_ask_context(
 
     conversation: ResearchConversation | None = None
     history: list[tuple[str, str]] = []
-    max_turns = settings.ASK_MAX_USER_TURNS
+    history_msg_limit = settings.RAG_MAX_HISTORY_TURNS * 2
 
     if payload.conversation_id is not None:
         conversation = db.scalar(
@@ -191,25 +195,15 @@ def _validate_and_load_ask_context(
                 code="conversation_scope_mismatch",
                 status_code=status.HTTP_403_FORBIDDEN,
             )
-        if conversation.user_turn_count >= max_turns:
-            raise AppError(
-                f"This conversation has reached the maximum of {max_turns} user turns. "
-                "Start a new conversation to continue.",
-                code="conversation_turn_limit_reached",
-                status_code=status.HTTP_409_CONFLICT,
-                details={
-                    "conversation_id": str(conversation.id),
-                    "max_turns": max_turns,
-                    "user_turn_count": conversation.user_turn_count,
-                },
-            )
 
-        prior_messages = db.scalars(
+        # Bound loaded history window regardless of total conversation length
+        recent_desc = db.scalars(
             select(ResearchMessage)
             .where(ResearchMessage.conversation_id == conversation.id)
-            .order_by(ResearchMessage.turn_number.asc(), ResearchMessage.created_at.asc())
+            .order_by(ResearchMessage.turn_number.desc(), ResearchMessage.created_at.desc())
+            .limit(history_msg_limit)
         ).all()
-        history = [(msg.role, msg.content) for msg in prior_messages]
+        history = [(msg.role, msg.content) for msg in reversed(recent_desc)]
         turn_number = conversation.user_turn_count + 1
     else:
         turn_number = 1
@@ -227,63 +221,203 @@ def _persist_turn(
     project_id: uuid.UUID,
     question: str,
     rag_result: RAGAnswerResult,
-    max_turns: int,
 ) -> tuple[ResearchConversation, int]:
     """Atomically create or advance a conversation by one user/assistant turn pair."""
+    now = datetime.now(UTC)
     if conversation is None:
-        conversation = ResearchConversation(
+        created = ResearchConversation(
             id=new_conversation_id,
             user_id=user.id,
             workspace_id=workspace_id,
             project_id=project_id,
-            user_turn_count=0,
+            user_turn_count=1,
+            created_at=now,
+            updated_at=now,
         )
-        db.add(conversation)
+        db.add(created)
         db.flush()
-    else:
-        conversation = db.scalar(
+        db.add(
+            ResearchMessage(
+                conversation_id=created.id,
+                turn_number=1,
+                role="user",
+                content=question,
+                insufficient_evidence=False,
+            )
+        )
+        db.add(
+            ResearchMessage(
+                conversation_id=created.id,
+                turn_number=1,
+                role="assistant",
+                content=rag_result.answer,
+                insufficient_evidence=rag_result.insufficient_evidence,
+            )
+        )
+        db.commit()
+        db.refresh(created)
+        return created, 1
+
+    conv_id = conversation.id
+    for attempt in range(4):
+        # End any stale read snapshot before acquiring row lock / latest turn count
+        db.expire_all()
+        locked = db.scalar(
             select(ResearchConversation)
-            .where(ResearchConversation.id == conversation.id)
+            .where(ResearchConversation.id == conv_id)
             .with_for_update()
         )
-        if conversation is None:
+        if locked is None:
             raise AppError(
                 "Research conversation not found.",
                 code="conversation_not_found",
                 status_code=status.HTTP_404_NOT_FOUND,
             )
-        if conversation.user_turn_count >= max_turns:
-            raise AppError(
-                f"This conversation has reached the maximum of {max_turns} user turns. "
-                "Start a new conversation to continue.",
-                code="conversation_turn_limit_reached",
-                status_code=status.HTTP_409_CONFLICT,
-                details={"conversation_id": str(conversation.id), "max_turns": max_turns},
+        max_existing = db.scalar(
+            select(func.coalesce(func.max(ResearchMessage.turn_number), 0)).where(
+                ResearchMessage.conversation_id == locked.id
             )
+        )
+        turn_number = max(locked.user_turn_count, int(max_existing or 0)) + 1
+        db.add(
+            ResearchMessage(
+                conversation_id=locked.id,
+                turn_number=turn_number,
+                role="user",
+                content=question,
+                insufficient_evidence=False,
+            )
+        )
+        db.add(
+            ResearchMessage(
+                conversation_id=locked.id,
+                turn_number=turn_number,
+                role="assistant",
+                content=rag_result.answer,
+                insufficient_evidence=rag_result.insufficient_evidence,
+            )
+        )
+        locked.user_turn_count = turn_number
+        locked.updated_at = datetime.now(UTC)
+        try:
+            db.commit()
+            db.refresh(locked)
+            return locked, turn_number
+        except IntegrityError:
+            db.rollback()
+            if attempt == 3:
+                raise
 
-    turn_number = conversation.user_turn_count + 1
-    db.add(
-        ResearchMessage(
-            conversation_id=conversation.id,
-            turn_number=turn_number,
-            role="user",
-            content=question,
-            insufficient_evidence=False,
-        )
+    raise AppError(
+        "Unable to persist conversation turn due to concurrent updates.",
+        code="conversation_conflict",
+        status_code=status.HTTP_409_CONFLICT,
     )
-    db.add(
-        ResearchMessage(
-            conversation_id=conversation.id,
-            turn_number=turn_number,
-            role="assistant",
-            content=rag_result.answer,
-            insufficient_evidence=rag_result.insufficient_evidence,
-        )
+
+
+def _serialize_conversation_detail(
+    db: Session, conversation: ResearchConversation
+) -> ConversationDetailResponse:
+    messages = db.scalars(
+        select(ResearchMessage)
+        .where(ResearchMessage.conversation_id == conversation.id)
+        .order_by(ResearchMessage.turn_number.asc(), ResearchMessage.created_at.asc())
+    ).all()
+    return ConversationDetailResponse(
+        id=conversation.id,
+        workspace_id=conversation.workspace_id,
+        project_id=conversation.project_id,
+        user_turn_count=conversation.user_turn_count,
+        messages=[ConversationMessageRead.model_validate(m) for m in messages],
+        created_at=conversation.created_at,
+        updated_at=conversation.updated_at,
     )
-    conversation.user_turn_count = turn_number
-    db.commit()
-    db.refresh(conversation)
-    return conversation, turn_number
+
+
+@router.get(
+    "/conversations/latest",
+    response_model=ConversationDetailResponse | None,
+    summary="Fetch the latest persisted conversation for a workspace/project",
+)
+def get_latest_conversation(
+    workspace_id: uuid.UUID = Query(...),
+    project_id: uuid.UUID = Query(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ConversationDetailResponse | None:
+    """Restore the most recent conversation for the authenticated user across reloads."""
+    get_workspace_with_member(workspace_id=workspace_id, db=db, user=current_user)
+    project, _ = get_project_with_member(project_id=project_id, db=db, user=current_user)
+    if project.workspace_id != workspace_id:
+        raise AppError(
+            "Project does not belong to the requested workspace.",
+            code="project_workspace_mismatch",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+
+    latest = db.scalar(
+        select(ResearchConversation)
+        .where(
+            ResearchConversation.user_id == current_user.id,
+            ResearchConversation.workspace_id == workspace_id,
+            ResearchConversation.project_id == project_id,
+        )
+        .order_by(
+            ResearchConversation.updated_at.desc(),
+            ResearchConversation.created_at.desc(),
+            ResearchConversation.user_turn_count.desc(),
+        )
+        .limit(1)
+    )
+    if latest is None:
+        return None
+    return _serialize_conversation_detail(db, latest)
+
+
+@router.get(
+    "/conversations/{conversation_id}",
+    response_model=ConversationDetailResponse,
+    summary="Fetch persisted messages for a specific conversation",
+)
+def get_conversation_detail(
+    conversation_id: uuid.UUID,
+    workspace_id: uuid.UUID = Query(...),
+    project_id: uuid.UUID = Query(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ConversationDetailResponse:
+    """Return a persisted ResearchConversation owned by the authenticated user."""
+    get_workspace_with_member(workspace_id=workspace_id, db=db, user=current_user)
+    project, _ = get_project_with_member(project_id=project_id, db=db, user=current_user)
+    if project.workspace_id != workspace_id:
+        raise AppError(
+            "Project does not belong to the requested workspace.",
+            code="project_workspace_mismatch",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+
+    conv = db.scalar(
+        select(ResearchConversation).where(ResearchConversation.id == conversation_id)
+    )
+    if conv is None:
+        raise AppError(
+            "Research conversation not found.",
+            code="conversation_not_found",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+    if conv.user_id != current_user.id:
+        raise AppError(
+            "You do not have access to this conversation.",
+            code="conversation_access_denied",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    if conv.workspace_id != workspace_id or conv.project_id != project_id:
+        raise AppError(
+            "Conversation does not belong to the specified workspace and project.",
+            code="conversation_scope_mismatch",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    return _serialize_conversation_detail(db, conv)
 
 
 @router.post(
@@ -291,14 +425,14 @@ def _persist_turn(
     response_model=AskResponse,
     summary="Submit a grounded research question",
     description=(
-        "Execute hybrid retrieval + grounded LLM generation within an authorized workspace "
-        "and project scope, returning validated inline citations and up to 4-turn follow-up tracking."
+        "Execute fresh hybrid retrieval + grounded LLM generation within an authorized workspace "
+        "and project scope, returning validated inline citations with persistent conversation tracking."
     ),
     responses={
         401: {"description": "Missing or invalid Bearer authentication token."},
         403: {"description": "Workspace, project, source, or conversation access denied."},
         404: {"description": "Workspace, project, source, or conversation not found."},
-        409: {"description": "Conversation exceeded the 4-user-turn limit."},
+        429: {"description": "Per-user research request rate limit exceeded."},
         502: {"description": "Upstream local LLM inference failure."},
         503: {"description": "Configured local LLM provider unavailable."},
         504: {"description": "Configured local LLM provider timed out."},
@@ -306,12 +440,14 @@ def _persist_turn(
 )
 def ask_question(
     payload: AskRequest,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     settings: Settings = Depends(get_settings),
     rag_service: GroundedRAGService = Depends(get_rag_service),
 ) -> AskResponse:
     """Answer a research question grounded in active indexed workspace passages."""
+    enforce_ask_rate_limit(request, settings, current_user.id)
     scope, conversation, history, _ = _validate_and_load_ask_context(
         payload=payload,
         db=db,
@@ -337,7 +473,6 @@ def ask_question(
         project_id=payload.project_id,
         question=payload.question,
         rag_result=rag_result,
-        max_turns=settings.ASK_MAX_USER_TURNS,
     )
 
     logger.info(
@@ -354,7 +489,6 @@ def ask_question(
         result=rag_result,
         conversation_id=saved_conv.id,
         turn_number=saved_turn,
-        max_turns=settings.ASK_MAX_USER_TURNS,
     )
 
 
@@ -370,17 +504,19 @@ def ask_question(
         401: {"description": "Missing or invalid Bearer authentication token."},
         403: {"description": "Workspace, project, source, or conversation access denied."},
         404: {"description": "Workspace, project, source, or conversation not found."},
-        409: {"description": "Conversation exceeded the 4-user-turn limit."},
+        429: {"description": "Per-user research request rate limit exceeded."},
     },
 )
 def ask_question_stream(
     payload: AskRequest,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     settings: Settings = Depends(get_settings),
     rag_service: GroundedRAGService = Depends(get_rag_service),
 ) -> StreamingResponse:
     """Validate authorization before opening SSE stream, emit chunks, then validate & persist."""
+    enforce_ask_rate_limit(request, settings, current_user.id)
     scope, conversation, history, turn_number = _validate_and_load_ask_context(
         payload=payload,
         db=db,
@@ -388,7 +524,6 @@ def ask_question_stream(
         settings=settings,
     )
     target_conv_id = conversation.id if conversation is not None else uuid.uuid4()
-    max_turns = settings.ASK_MAX_USER_TURNS
 
     def _event_stream() -> Iterator[str]:
         yield _format_sse(
@@ -396,7 +531,6 @@ def ask_question_stream(
             {
                 "conversation_id": str(target_conv_id),
                 "turn_number": turn_number,
-                "max_turns": max_turns,
             },
         )
         try:
@@ -426,13 +560,11 @@ def ask_question_stream(
                         project_id=payload.project_id,
                         question=payload.question,
                         rag_result=event.final_result,
-                        max_turns=max_turns,
                     )
                     ask_payload = _to_ask_response(
                         result=event.final_result,
                         conversation_id=saved_conv.id,
                         turn_number=saved_turn,
-                        max_turns=max_turns,
                     ).model_dump(mode="json")
                     ask_payload["citations_validated"] = True
                     yield _format_sse("final", ask_payload)

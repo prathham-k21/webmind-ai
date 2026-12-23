@@ -49,5 +49,6 @@ class DocumentRead(BaseModel):
     active_content_type: str | None = None
     active_page_count: int | None = None
     active_extraction_status: str | None = None
+    active_truncated_pages: bool = False
     created_at: datetime
     updated_at: datetime

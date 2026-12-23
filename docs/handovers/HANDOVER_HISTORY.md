@@ -1,5 +1,14 @@
 # Handover History
 
+## Session 16 — Task 3 (PDF Accessibility & Local Upload) + Unlimited Conversation Turns & Browser Persistence (2026-12-24)
+- **Baseline Commit:** `b8c40a6` (`main`; uncommitted Task 3 & Unlimited Conversation changes ready for user review, zero commits/pushes made).
+- **Summary:**
+  - **Scenario A (Local PDF Upload):** Added `python-multipart` (`backend/requirements.txt`), `POST /api/v1/sources/upload-pdf` (64KB streaming size cap `413`, workspace `WRITE_ROLES` auth), `ingest_uploaded_pdf()` (`upload://local/<filename>`), `SourcesAndCrawlPanel.tsx` upload control with `Local Upload` / `Truncated at 200p` badges (`DocumentRead.active_truncated_pages`), and non-HTTP citation rendering fixes in `CitationInspector.tsx` and `ReportsPage.tsx`.
+  - **Scenario B & C (Public & Large PDF Reliability):** Diagnosed root causes of multi-page/book PDF failures (missing `/pdf/` hint in `is_pdf_url_hint()`, single-call Qdrant point upserts, `robots.txt` skips counted against `max_pages`, non-prioritized PDF links, silent `PDF_MAX_PAGES=200` truncation), fixed all five cleanly, and verified live public PDF download/parsing inside `webmind-worker` (`dummy.pdf`, `sample.pdf`, `arxiv.org/pdf/1706.03762`) without touching copyrighted content.
+  - **Unlimited Conversation Turns & Reload Persistence:** Removed the 4-turn `409` cap (`ASK_MAX_USER_TURNS`) while enforcing bounded LLM memory (`RAG_MAX_HISTORY_TURNS=6`, `RAG_MAX_HISTORY_CHARS=1600`), sliding-window Ask rate limiting (`ASK_RATE_LIMIT_PER_MINUTE=60`), atomic turn locking + microsecond `updated_at` ordering in `_persist_turn()`, `GET /api/v1/ask/conversations/latest` + `GET /api/v1/ask/conversations/{id}`, and `sessionStorage` + backend restoration across `F5` reloads; also fixed a `ReportsPage.tsx` `onSuccess` TanStack Query refetch race (`cancelQueries` + `setQueryData`).
+  - **Verification:** Rebuilt `backend`, `worker`, and `frontend` containers cleanly; passed **109 passed, 0 failed, 0 skipped** (`51.07s`) inside Docker (live PostgreSQL, Qdrant, Ollama `llama3.2:latest`, real MiniLM & Cross-Encoder), **102 passed, 7 skipped** (`41.36s`) on host SQLite, live Chromium E2E (`task3_and_unlimited_e2e.py`: scanned PDF `422` UI alert, 2-page local PDF upload + `Page 2` citation, public `dummy.pdf` crawl, 10 consecutive Q&A turns + `F5` reload persistence + Turn 11), frontend `tsc --noEmit` / Vitest (`5/5`) / `vite build` (`114` modules), and legacy v1 `py_compile`.
+  - **Status:** **`Task 3 & Unlimited Turns VERIFIED`** (awaiting user review/commit authorization).
+
 ## Session 15 — HTTP Redirect Fix & Task 1 RAG Reliability Stabilization (2026-12-23)
 - **Baseline Commit:** `5a182f2` (`main`).
 - **Summary:**

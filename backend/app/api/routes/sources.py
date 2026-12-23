@@ -4,7 +4,7 @@ from collections.abc import Callable
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import (
     WRITE_ROLES,
     get_current_user,
+    get_embedding_provider,
     get_optional_object_storage,
     get_project_with_member,
     get_qdrant_store,
@@ -19,15 +20,18 @@ from app.api.deps import (
     get_workspace_with_member,
 )
 from app.api.routes.crawl_jobs import enqueue_crawl_job_for_source, get_crawl_dispatcher
+from app.api.routes.documents import _serialize_documents_with_active_metadata
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError
 from app.db.session import get_db
+from app.embeddings.base import EmbeddingProvider
 from app.models.knowledge import DataSource, Document
 from app.models.project import Project
 from app.models.user import User
 from app.models.workspace import WorkspaceMember
 from app.schemas.ingestion import CrawlJobRead, SourceCrawlRequest
-from app.schemas.knowledge import DataSourceCreate, DataSourceRead
+from app.schemas.knowledge import DataSourceCreate, DataSourceRead, DocumentRead
+from app.services.ingestion_service import ingest_uploaded_pdf
 from app.services.outbox_service import (
     collect_snapshot_keys_for_scope,
     enqueue_delete_outbox_event,
@@ -119,6 +123,63 @@ def create_source(
 
     db.refresh(source)
     return DataSourceRead.model_validate(source)
+
+
+@router.post(
+    "/upload-pdf",
+    response_model=DocumentRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Explicitly upload and index a local PDF file into a project",
+)
+def upload_local_pdf(
+    project_id: uuid.UUID = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+    storage: ObjectStorage | None = Depends(get_optional_object_storage),
+    embedder: EmbeddingProvider = Depends(get_embedding_provider),
+    qdrant: QdrantStore = Depends(get_qdrant_store),
+) -> DocumentRead:
+    """Validate, extract, chunk, and index an uploaded PDF via the existing ingestion pipeline."""
+    project, _ = get_project_with_member(
+        project_id=project_id,
+        db=db,
+        user=current_user,
+        allowed_roles=WRITE_ROLES,
+    )
+
+    max_bytes = settings.PDF_MAX_DOWNLOAD_BYTES
+    chunks: list[bytes] = []
+    total_read = 0
+    try:
+        while True:
+            chunk = file.file.read(65536)
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if total_read > max_bytes:
+                raise AppError(
+                    f"Uploaded PDF exceeds maximum allowed size ({max_bytes} bytes).",
+                    code="pdf_file_too_large",
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                )
+            chunks.append(chunk)
+    finally:
+        file.file.close()
+
+    doc = ingest_uploaded_pdf(
+        db,
+        workspace_id=project.workspace_id,
+        project_id=project.id,
+        filename=file.filename,
+        raw_bytes=b"".join(chunks),
+        settings=settings,
+        storage=storage,
+        embedder=embedder,
+        qdrant=qdrant,
+    )
+    return _serialize_documents_with_active_metadata(db, [doc])[0]
 
 
 @router.get("", response_model=list[DataSourceRead], summary="List accessible data sources")

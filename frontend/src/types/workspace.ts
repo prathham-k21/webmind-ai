@@ -44,6 +44,7 @@ export interface DocumentMetadata {
   active_content_type?: string | null;
   active_page_count?: number | null;
   active_extraction_status?: string | null;
+  active_truncated_pages?: boolean;
   created_at: string;
   updated_at: string;
 }

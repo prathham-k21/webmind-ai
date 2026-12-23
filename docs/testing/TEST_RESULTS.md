@@ -1,9 +1,21 @@
 # WebMind AI 2.0 — Test Results
 
-**Last Updated:** 2026-12-23  
-**Current Milestone:** M6 — Deployment Verification, E2E Testing & Portfolio Readiness (`VERIFIED`; M5 `VERIFIED`)
+**Last Updated:** 2026-12-24  
+**Current Milestone:** M6 — Deployment Verification, E2E Testing & Portfolio Readiness (`VERIFIED`; M5 `VERIFIED`) + Post-M6 Stabilization (`Task 1 & Task 3 VERIFIED`)
 
-## 1. M6 Deployment Rebuild, Live Ollama & Browser E2E Results (2026-12-23)
+## 1. Task 3 (PDF Accessibility / Local Upload) & Unlimited Conversation Verification (2026-12-24)
+
+| Check | Command / Environment | Status | Observed Result |
+|---|---|---|---|
+| Docker Full Live Suite (PostgreSQL + Qdrant + Real MiniLM + Cross-Encoder + Live Ollama) | `docker compose exec -T backend ... TEST_DATABASE_URL=.../webmind_test TEST_QDRANT_URL=http://qdrant:6333 RUN_REAL_EMBEDDING_TESTS=1 RUN_REAL_RERANKER_TESTS=1 RUN_REAL_LLM_TESTS=1 pytest tests -q` | `PASSED` | **111 passed, 0 failed, 0 skipped** (`41 warnings`) in `64.53s` after rebuilding `backend` and `worker` with `python-multipart` and hardened filename sanitization / signature validation. Covers `test_large_pdf_batched_qdrant_upserts_later_batch_retrieval_and_200_page_truncation` (`130`-page `[100, 30]` batching + page `125` retrieval; `205`-page `PDF_MAX_PAGES=200` truncation), `test_local_pdf_upload_security_sanitization_size_auth_cleanup_and_recovery` (`401`/`403`/`413`/`422`, OS temp-file cleanup, v1 preservation & outbox recovery), `test_ask_followup_four_turn_limit_fresh_retrieval_and_error_handling`, `test_ask_rate_limit_enforces_configured_limit` (`429`), and all M1–M6 suites. |
+| Live Browser-to-Container-to-Ollama E2E (`Task 3 + Unlimited Turns`) | Playwright Chromium headless (`scratch/task3_and_unlimited_e2e.py`) against rebuilt `frontend` (`http://localhost:5173`), `backend`, `worker`, and live `ollama serve` | `PASSED` | Registered user -> created Workspace & Project -> uploaded blank scanned PDF (`422` UI alert `"PDF contains no extractable text (likely scanned or image-only PDF requiring OCR)."`), uploaded valid 2-page local PDF (`upload://local/manuscript_e2e.pdf`, `Local Upload`, `2 pages`), crawled & indexed public `https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf`, completed **10 consecutive Q&A turns** in `/assistant` (with `Page 2` citation on Turn 1, `Insufficient Evidence` on Turn 4, zero 4-turn lock), pressed `F5` browser reload verifying automatic restoration of `Active Conversation · Turn 10` from PostgreSQL, and continued seamlessly to **Turn 11**. |
+| Full Real-User Product Acceptance E2E (`[1]`–`[13]`) | Playwright Chromium headless (`scratch/full_user_e2e_check.py`) against `http://localhost:5173`, `webmind-backend`, `webmind-worker`, PostgreSQL, Qdrant, MinIO, Redis, and Ollama | `PASSED` | Executed in `33s` covering: `[1]` unauthenticated redirect & registration (`API OK (connected)`), `[2]` Sign Out -> Login, `[3]` Workspace create/switch/delete (fixed `WorkspaceProjectManager.tsx` `deleteWorkspaceMutation` stale `404` race), `[4]` Project creation & Dashboard, `[5]` live SSRF crawl `422` rejection (`127.0.0.1`), `[6]` blank scanned PDF `422` rejection, `[7]` Local PDF `v1` -> dedup -> `v2` versioning & passage inspection, `[8]` public PDF (`dummy.pdf`) + HTML (`example.com/`) crawls & source removal, `[9–12]` 11-turn streaming + non-streaming Q&A (PDF Page 1/2 citations, follow-up, topic switch, insufficient-evidence refusal, `0` XML leaks, `F5` reload restoration, Turn 11 & reset), `[13]` structured report synthesis & downloaded 2-page `webmind-report.pdf` (`6067 B`, `%PDF-`). **0 unexpected 4xx, 0 5xx, 0 JS errors.** |
+| Scenario B Direct Public PDF Probe (`webmind-worker`) | Container HTTP probe against `dummy.pdf`, `sample.pdf`, and `arxiv.org/pdf/1706.03762` | `PASSED` | Verified clean download & `pypdf` extraction (`13264 B / 1p`, `18810 B / 1p`, `2215244 B / 15p`). |
+| Host Backend Regression Suite | `python -m pytest backend\tests -q` | `PASSED` | **104 passed, 0 failed, 7 skipped** (`29 warnings`) in `43.74s` (PostgreSQL, live Qdrant, real HF models, and live Ollama smoke tests skipped on host SQLite). |
+| Frontend Typecheck, Vitest & Vite Build | `npm.cmd --prefix frontend run typecheck`, `npm.cmd --prefix frontend test -- --run`, `npm.cmd --prefix frontend run build` | `PASSED` | Fixed `ReportsPage.tsx` `onSuccess` stale-refetch race (`cancelQueries` + `setQueryData`): `tsc --noEmit` exit `0`; Vitest **5 passed** (`2` files, `3.12s`); `vite build` `114` modules (`1.04s`). |
+| Legacy v1 Compile Verification | `python -m py_compile app.py ...` (`src/*.py`) | `PASSED` | Compiled cleanly (`exit 0`); `app.py` and `src/` untouched. |
+
+## 2. M6 Deployment Rebuild, Live Ollama & Browser E2E Results (2026-12-23)
 
 | Check | Command / Environment | Status | Observed Result |
 |---|---|---|---|

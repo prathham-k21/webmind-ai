@@ -163,7 +163,9 @@ class QdrantStore:
                 )
             )
 
-        self._get_client().upsert(collection_name=self.collection_name, points=points)
+        client = self._get_client()
+        for start in range(0, len(points), 100):
+            client.upsert(collection_name=self.collection_name, points=points[start : start + 100])
         return point_ids
 
     def search(

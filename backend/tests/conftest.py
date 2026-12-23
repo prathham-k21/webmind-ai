@@ -15,7 +15,7 @@ os.environ.setdefault("JWT_SECRET_KEY", "test-only-jwt-secret-key-0123456789")
 
 from app.api.deps import get_qdrant_store  # noqa: E402
 from app.core.config import Settings, get_settings  # noqa: E402
-from app.core.security import auth_rate_limiter  # noqa: E402
+from app.core.security import ask_rate_limiter, auth_rate_limiter  # noqa: E402
 from app.db.session import build_engine, get_db  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.vector_store.qdrant_store import QdrantStore  # noqa: E402
@@ -27,8 +27,9 @@ TEST_JWT_SECRET = "test-only-jwt-secret-key-0123456789"
 
 @pytest.fixture(autouse=True)
 def _reset_rate_limiter() -> None:
-    """Keep auth rate-limiter state isolated across tests."""
+    """Keep auth and ask rate-limiter state isolated across tests."""
     auth_rate_limiter.reset()
+    ask_rate_limiter.reset()
 
 
 @pytest.fixture()

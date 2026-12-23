@@ -22,7 +22,7 @@ from app.models.mixins import TimestampMixin
 
 
 class ResearchConversation(TimestampMixin, Base):
-    """Lightweight workspace- and user-scoped Q&A conversation (max 4 user turns)."""
+    """Lightweight workspace- and user-scoped Q&A conversation with bounded LLM context."""
 
     __tablename__ = "research_conversations"
     __table_args__ = (

@@ -819,3 +819,651 @@ def test_live_postgres_qdrant_pdf_crawl_and_hybrid_retrieval(
         except Exception:
             pass
         engine.dispose()
+
+
+def test_local_pdf_upload_indexing_citations_truncation_and_error_handling(
+    client, test_settings
+):
+    from pypdf import PdfWriter
+    from qdrant_client import QdrantClient
+
+    from app.api.deps import (
+        get_embedding_provider,
+        get_llm_provider,
+        get_optional_object_storage,
+        get_qdrant_store,
+    )
+    from app.core.security import create_access_token
+    from app.embeddings.base import EmbeddingProvider
+    from app.llm.base import GenerationConfig, LLMProvider, LLMResponse, LLMStreamChunk, ProviderHealth
+    from app.storage.s3 import InMemoryObjectStorage
+    from app.vector_store.qdrant_store import QdrantStore
+
+    class _UploadEmbedder(EmbeddingProvider):
+        model_name = "test/upload-pdf-3d"
+        dimension = 3
+
+        def embed_texts(self, texts: list[str]) -> list[list[float]]:
+            vecs: list[list[float]] = []
+            for t in texts:
+                low = t.lower()
+                if "poirot" in low or "appointment" in low or "evidence" in low:
+                    vecs.append([1.0, 0.0, 0.0])
+                elif "qdrant" in low or "latency" in low:
+                    vecs.append([0.0, 1.0, 0.0])
+                else:
+                    vecs.append([0.0, 0.0, 1.0])
+            return vecs
+
+        def health_check(self) -> dict[str, object]:
+            return {"status": "ok"}
+
+    class _UploadMockLLM(LLMProvider):
+        provider_name = "mock-ollama"
+
+        def generate(self, prompt: str, config: GenerationConfig | None = None) -> LLMResponse:
+            return LLMResponse(
+                content="Poirot uncovered key timeline clues on page two [1].",
+                model="llama3.2:latest",
+                provider=self.provider_name,
+                latency_ms=10.0,
+            )
+
+        def generate_stream(self, prompt: str, config: GenerationConfig | None = None):
+            yield LLMStreamChunk(
+                content="Poirot uncovered key timeline clues on page two [1].",
+                done=True,
+                model="llama3.2:latest",
+                provider=self.provider_name,
+            )
+
+        def health_check(self) -> ProviderHealth:
+            return ProviderHealth(provider=self.provider_name, status="ok", model_available=True)
+
+        def get_available_models(self) -> list[str]:
+            return ["llama3.2:latest"]
+
+    embedder = _UploadEmbedder()
+    storage = InMemoryObjectStorage()
+    qdrant_store = QdrantStore(
+        url=":memory:",
+        collection_name=f"upload_pdf_{uuid.uuid4().hex[:8]}",
+        embedding_model=embedder.model_name,
+        embedding_dimension=embedder.dimension,
+        client=QdrantClient(":memory:"),
+    )
+    client.app.dependency_overrides[get_embedding_provider] = lambda: embedder
+    client.app.dependency_overrides[get_optional_object_storage] = lambda: storage
+    client.app.dependency_overrides[get_qdrant_store] = lambda: qdrant_store
+    client.app.dependency_overrides[get_llm_provider] = lambda: _UploadMockLLM()
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "pdf-upload@webmind.test", "password": "UploadPass123!"},
+    )
+    assert reg.status_code == 201
+    tok, _ = create_access_token(subject=reg.json()["id"], settings=test_settings)
+    alice = {"Authorization": f"Bearer {tok}"}
+
+    other_reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "pdf-upload-bob@webmind.test", "password": "UploadPass123!"},
+    )
+    bob_tok, _ = create_access_token(subject=other_reg.json()["id"], settings=test_settings)
+    bob = {"Authorization": f"Bearer {bob_tok}"}
+
+    ws_id = client.post("/api/v1/workspaces", json={"name": "Upload WS"}, headers=alice).json()["id"]
+    proj_id = client.post(
+        "/api/v1/projects",
+        json={"workspace_id": ws_id, "name": "Local Docs", "description": ""},
+        headers=alice,
+    ).json()["id"]
+
+    # 1. Valid multi-page local PDF upload succeeds, indexes chunks, and answers Ask questions with page citations
+    valid_pdf = _build_pdf_bytes(
+        [
+            "Page one introduces the authorized test manuscript and timeline evidence.",
+            "Page two notes that Poirot verified key chronology facts cleanly.",
+        ],
+        title="Authorized Manuscript",
+    )
+    up_resp = client.post(
+        "/api/v1/sources/upload-pdf",
+        data={"project_id": proj_id},
+        files={"file": ("Authorized_Manuscript.pdf", valid_pdf, "application/pdf")},
+        headers=alice,
+    )
+    assert up_resp.status_code == 201
+    doc_body = up_resp.json()
+    assert doc_body["active_content_type"] == "application/pdf"
+    assert doc_body["active_page_count"] == 2
+    assert doc_body["active_truncated_pages"] is False
+    assert doc_body["active_extraction_status"] == "extracted"
+    assert doc_body["canonical_url"] == "upload://local/Authorized_Manuscript.pdf"
+
+    ask_resp = client.post(
+        "/api/v1/ask",
+        json={
+            "workspace_id": ws_id,
+            "project_id": proj_id,
+            "question": "What timeline clues did Poirot verify?",
+        },
+        headers=alice,
+    )
+    assert ask_resp.status_code == 200
+    ask_json = ask_resp.json()
+    assert ask_json["insufficient_evidence"] is False
+    assert ask_json["citations"]
+    assert ask_json["citations"][0]["canonical_url"] == "upload://local/Authorized_Manuscript.pdf"
+    assert any(p in (1, 2) for c in ask_json["citations"] for p in c["page_numbers"])
+
+    # 2. Unauthorized user blocked from uploading to Alice's project
+    deny_resp = client.post(
+        "/api/v1/sources/upload-pdf",
+        data={"project_id": proj_id},
+        files={"file": ("hack.pdf", valid_pdf, "application/pdf")},
+        headers=bob,
+    )
+    assert deny_resp.status_code == 403
+
+    # 3. Scanned zero-text PDF, encrypted PDF, HTML disguise, and oversized upload fail cleanly
+    scanned_resp = client.post(
+        "/api/v1/sources/upload-pdf",
+        data={"project_id": proj_id},
+        files={"file": ("scanned.pdf", _build_pdf_bytes([None]), "application/pdf")},
+        headers=alice,
+    )
+    assert scanned_resp.status_code == 422
+    assert scanned_resp.json()["error"]["code"] == "pdf_scanned_no_text"
+
+    enc_writer = PdfWriter()
+    enc_writer.add_blank_page(width=400, height=400)
+    enc_writer.encrypt("secret123")
+    enc_buf = io.BytesIO()
+    enc_writer.write(enc_buf)
+    enc_resp = client.post(
+        "/api/v1/sources/upload-pdf",
+        data={"project_id": proj_id},
+        files={"file": ("locked.pdf", enc_buf.getvalue(), "application/pdf")},
+        headers=alice,
+    )
+    assert enc_resp.status_code == 422
+    assert enc_resp.json()["error"]["code"] == "pdf_encrypted"
+
+    html_resp = client.post(
+        "/api/v1/sources/upload-pdf",
+        data={"project_id": proj_id},
+        files={"file": ("fake.pdf", b"<html><body>Not PDF</body></html>", "application/pdf")},
+        headers=alice,
+    )
+    assert html_resp.status_code == 422
+    assert html_resp.json()["error"]["code"] == "pdf_disguised_html"
+
+    # 4. Page-cap truncation (> PDF_MAX_PAGES) sets active_truncated_pages=True visibly (Scenario C)
+    original_max_pages = test_settings.PDF_MAX_PAGES
+    test_settings.PDF_MAX_PAGES = 2
+    try:
+        long_pdf = _build_pdf_bytes(
+            [
+                "Page one text.",
+                "Page two text.",
+                "Page three secret ending beyond max_pages cap.",
+            ]
+        )
+        trunc_resp = client.post(
+            "/api/v1/sources/upload-pdf",
+            data={"project_id": proj_id},
+            files={"file": ("long_book.pdf", long_pdf, "application/pdf")},
+            headers=alice,
+        )
+        assert trunc_resp.status_code == 201
+        assert trunc_resp.json()["active_page_count"] == 3
+        assert trunc_resp.json()["active_truncated_pages"] is True
+    finally:
+        test_settings.PDF_MAX_PAGES = original_max_pages
+
+
+def test_large_pdf_batched_qdrant_upserts_later_batch_retrieval_and_200_page_truncation(
+    client, test_settings
+):
+    from qdrant_client import QdrantClient
+
+    from app.api.deps import (
+        get_embedding_provider,
+        get_llm_provider,
+        get_optional_object_storage,
+        get_qdrant_store,
+    )
+    from app.embeddings.base import EmbeddingProvider
+    from app.llm.base import GenerationConfig, LLMProvider, LLMResponse, LLMStreamChunk, ProviderHealth
+    from app.storage.s3 import InMemoryObjectStorage
+    from app.vector_store.qdrant_store import QdrantStore
+
+    class _LargePdfEmbedder(EmbeddingProvider):
+        model_name = "test/large-pdf-4d"
+        dimension = 4
+
+        def embed_texts(self, texts: list[str]) -> list[list[float]]:
+            vecs: list[list[float]] = []
+            for t in texts:
+                low = t.lower()
+                if "hyperion" in low or "9941" in low:
+                    vecs.append([1.0, 0.0, 0.0, 0.0])
+                elif "alpha-198" in low or "alpha198" in low:
+                    vecs.append([0.0, 1.0, 0.0, 0.0])
+                elif "omega-203" in low or "omega203" in low:
+                    vecs.append([0.0, 0.0, 1.0, 0.0])
+                else:
+                    vecs.append([0.0, 0.0, 0.0, 1.0])
+            return vecs
+
+        def health_check(self) -> dict[str, object]:
+            return {"status": "ok"}
+
+    class _EchoCitedLLM(LLMProvider):
+        provider_name = "mock-ollama"
+
+        def generate(self, prompt: str, config: GenerationConfig | None = None) -> LLMResponse:
+            return LLMResponse(
+                content="Verified fact from indexed PDF batch [1].",
+                model="llama3.2:latest",
+                provider=self.provider_name,
+                latency_ms=8.0,
+            )
+
+        def generate_stream(self, prompt: str, config: GenerationConfig | None = None):
+            yield LLMStreamChunk(
+                content="Verified fact from indexed PDF batch [1].",
+                done=True,
+                model="llama3.2:latest",
+                provider=self.provider_name,
+            )
+
+        def health_check(self) -> ProviderHealth:
+            return ProviderHealth(provider=self.provider_name, status="ok", model_available=True)
+
+        def get_available_models(self) -> list[str]:
+            return ["llama3.2:latest"]
+
+    embedder = _LargePdfEmbedder()
+    storage = InMemoryObjectStorage()
+    qdrant_client = QdrantClient(":memory:")
+    upsert_batch_sizes: list[int] = []
+    real_upsert = qdrant_client.upsert
+
+    def _recording_upsert(*args, **kwargs):
+        points = kwargs.get("points")
+        if points is None and len(args) >= 2:
+            points = args[1]
+        upsert_batch_sizes.append(len(points))
+        return real_upsert(*args, **kwargs)
+
+    qdrant_client.upsert = _recording_upsert  # type: ignore[method-assign]
+    qdrant_store = QdrantStore(
+        url=":memory:",
+        collection_name=f"large_pdf_{uuid.uuid4().hex[:8]}",
+        embedding_model=embedder.model_name,
+        embedding_dimension=embedder.dimension,
+        client=qdrant_client,
+    )
+    client.app.dependency_overrides[get_embedding_provider] = lambda: embedder
+    client.app.dependency_overrides[get_optional_object_storage] = lambda: storage
+    client.app.dependency_overrides[get_qdrant_store] = lambda: qdrant_store
+    client.app.dependency_overrides[get_llm_provider] = lambda: _EchoCitedLLM()
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "large-pdf@webmind.test", "password": "LargePdfPass123!"},
+    )
+    assert reg.status_code == 201
+    tok, _ = create_access_token(subject=reg.json()["id"], settings=test_settings)
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    ws_id = client.post("/api/v1/workspaces", json={"name": "Large PDF WS"}, headers=headers).json()["id"]
+    proj_id = client.post(
+        "/api/v1/projects",
+        json={"workspace_id": ws_id, "name": "Large Book Ingestion", "description": ""},
+        headers=headers,
+    ).json()["id"]
+
+    # 1. 130-page synthetic PDF -> 130 chunks (>100), batched Qdrant upserts [100, 30], later-batch retrieval
+    pages_130 = [f"Background filler section number {i} without special beacons." for i in range(1, 131)]
+    pages_130[124] = "Page 125 Hyperion-125 Vector Batch Beacon operates at 9941 Hz."
+    pdf_130 = _build_pdf_bytes(pages_130, title="Large 130p Manual")
+
+    up_130 = client.post(
+        "/api/v1/sources/upload-pdf",
+        data={"project_id": proj_id},
+        files={"file": ("large_130p.pdf", pdf_130, "application/pdf")},
+        headers=headers,
+    )
+    assert up_130.status_code == 201
+    doc_130 = up_130.json()
+    assert doc_130["active_page_count"] == 130
+    assert doc_130["active_truncated_pages"] is False
+    assert upsert_batch_sizes == [100, 30]
+    assert sum(upsert_batch_sizes) == 130
+
+    ask_125 = client.post(
+        "/api/v1/ask",
+        json={
+            "workspace_id": ws_id,
+            "project_id": proj_id,
+            "question": "Hyperion-125 Vector Batch Beacon 9941",
+        },
+        headers=headers,
+    )
+    assert ask_125.status_code == 200
+    body_125 = ask_125.json()
+    assert body_125["insufficient_evidence"] is False
+    assert body_125["citations"][0]["page_number"] == 125
+    assert body_125["citations"][0]["page_numbers"] == [125]
+    assert body_125["citations"][0]["dense_score"] is not None
+
+    # 2. 205-page synthetic PDF exceeding default 200-page limit (PDF_MAX_PAGES=200)
+    upsert_batch_sizes.clear()
+    pages_205 = [f"Chapter page {i} standard archive content." for i in range(1, 206)]
+    pages_205[197] = "Page 198 Alpha-198 telemetry token verified before cap."
+    pages_205[202] = "Page 203 Omega-203 hidden epilogue past 200-page limit."
+    pdf_205 = _build_pdf_bytes(pages_205, title="Massive 205p Book")
+
+    up_205 = client.post(
+        "/api/v1/sources/upload-pdf",
+        data={"project_id": proj_id},
+        files={"file": ("massive_205p.pdf", pdf_205, "application/pdf")},
+        headers=headers,
+    )
+    assert up_205.status_code == 201
+    doc_205 = up_205.json()
+    assert test_settings.PDF_MAX_PAGES == 200
+    assert doc_205["active_page_count"] == 205
+    assert doc_205["active_truncated_pages"] is True
+    assert upsert_batch_sizes == [100, 100]
+
+    ask_198 = client.post(
+        "/api/v1/ask",
+        json={
+            "workspace_id": ws_id,
+            "project_id": proj_id,
+            "question": "Alpha-198 telemetry token",
+        },
+        headers=headers,
+    )
+    assert ask_198.status_code == 200
+    assert ask_198.json()["insufficient_evidence"] is False
+    assert ask_198.json()["citations"][0]["page_numbers"] == [198]
+
+    ask_203 = client.post(
+        "/api/v1/ask",
+        json={
+            "workspace_id": ws_id,
+            "project_id": proj_id,
+            "question": "Omega-203 hidden epilogue",
+        },
+        headers=headers,
+    )
+    assert ask_203.status_code == 200
+    body_203 = ask_203.json()
+    assert all(
+        "omega-203" not in c["excerpt"].lower() and all(p <= 200 for p in c["page_numbers"])
+        for c in body_203["citations"]
+    )
+    # Confirm via DB + SparseBM25Retriever that zero indexed chunks come from pages > 200
+    from app.retrieval.types import RetrievalScope
+
+    engine = build_engine(test_settings.DATABASE_URL)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    try:
+        with session_scope(SessionLocal) as db:
+            sparse_203 = SparseBM25Retriever().retrieve(
+                db=db,
+                scope=RetrievalScope(workspace_id=uuid.UUID(ws_id), project_id=uuid.UUID(proj_id)),
+                query="Omega-203",
+                top_k=5,
+            )
+            assert sparse_203 == []
+    finally:
+        engine.dispose()
+
+
+def test_local_pdf_upload_security_sanitization_size_auth_cleanup_and_recovery(
+    client, test_settings
+):
+    import tempfile
+    from qdrant_client import QdrantClient
+
+    from app.api.deps import (
+        get_embedding_provider,
+        get_optional_object_storage,
+        get_qdrant_store,
+    )
+    from app.embeddings.base import EmbeddingProvider
+    from app.services.ingestion_service import _sanitize_uploaded_filename
+    from app.storage.s3 import InMemoryObjectStorage
+    from app.vector_store.qdrant_store import QdrantStore
+
+    # 1. Filename sanitization across traversal, Windows slashes, invalid chars, empties, and >160-char stems
+    assert _sanitize_uploaded_filename("../../etc/passwd.pdf") == "passwd.pdf"
+    assert _sanitize_uploaded_filename(r"C:\Users\Alice\..\secret file?.pdf") == "secret-file.pdf"
+    assert _sanitize_uploaded_filename(None) == "uploaded-document.pdf"
+    assert _sanitize_uploaded_filename("...") == "uploaded-document.pdf"
+    assert _sanitize_uploaded_filename(".pdf") == "uploaded-document.pdf"
+    long_safe = _sanitize_uploaded_filename(("x" * 220) + ".pdf")
+    assert len(long_safe) <= 160 and long_safe.endswith(".pdf")
+
+    class _Stub3dEmbedder(EmbeddingProvider):
+        model_name = "test/sec-upload-3d"
+        dimension = 3
+
+        def embed_texts(self, texts: list[str]) -> list[list[float]]:
+            return [[0.5, 0.5, 0.5] for _ in texts]
+
+        def health_check(self) -> dict[str, object]:
+            return {"status": "ok"}
+
+    embedder = _Stub3dEmbedder()
+    storage = InMemoryObjectStorage()
+    qdrant_client = QdrantClient(":memory:")
+    qdrant_store = QdrantStore(
+        url=":memory:",
+        collection_name=f"sec_pdf_{uuid.uuid4().hex[:8]}",
+        embedding_model=embedder.model_name,
+        embedding_dimension=embedder.dimension,
+        client=qdrant_client,
+    )
+    client.app.dependency_overrides[get_embedding_provider] = lambda: embedder
+    client.app.dependency_overrides[get_optional_object_storage] = lambda: storage
+    client.app.dependency_overrides[get_qdrant_store] = lambda: qdrant_store
+
+    alice_id = client.post(
+        "/api/v1/auth/register",
+        json={"email": "sec-alice@webmind.test", "password": "StrongPassword123!"},
+    ).json()["id"]
+    alice_tok, _ = create_access_token(subject=alice_id, settings=test_settings)
+    alice = {"Authorization": f"Bearer {alice_tok}"}
+
+    viewer_id = client.post(
+        "/api/v1/auth/register",
+        json={"email": "sec-viewer@webmind.test", "password": "StrongPassword123!"},
+    ).json()["id"]
+    viewer_tok, _ = create_access_token(subject=viewer_id, settings=test_settings)
+    viewer = {"Authorization": f"Bearer {viewer_tok}"}
+
+    outsider_id = client.post(
+        "/api/v1/auth/register",
+        json={"email": "sec-outsider@webmind.test", "password": "StrongPassword123!"},
+    ).json()["id"]
+    outsider_tok, _ = create_access_token(subject=outsider_id, settings=test_settings)
+    outsider = {"Authorization": f"Bearer {outsider_tok}"}
+
+    ws_id = client.post("/api/v1/workspaces", json={"name": "Sec WS"}, headers=alice).json()["id"]
+    proj_id = client.post(
+        "/api/v1/projects",
+        json={"workspace_id": ws_id, "name": "Sec Proj", "description": ""},
+        headers=alice,
+    ).json()["id"]
+
+    # Add viewer member directly with read-only role
+    engine = build_engine(test_settings.DATABASE_URL)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    valid_pdf = _build_pdf_bytes(["Baseline recoverable security verification PDF page one."])
+    try:
+        with session_scope(SessionLocal) as db:
+            db.add(
+                WorkspaceMember(
+                    workspace_id=uuid.UUID(ws_id),
+                    user_id=uuid.UUID(viewer_id),
+                    role="viewer",
+                )
+            )
+
+        # 2. Authentication & workspace/project/role authorization
+        unauth = client.post(
+            "/api/v1/sources/upload-pdf",
+            data={"project_id": proj_id},
+            files={"file": ("doc.pdf", valid_pdf, "application/pdf")},
+        )
+        assert unauth.status_code == 401
+
+        viewer_deny = client.post(
+            "/api/v1/sources/upload-pdf",
+            data={"project_id": proj_id},
+            files={"file": ("doc.pdf", valid_pdf, "application/pdf")},
+            headers=viewer,
+        )
+        assert viewer_deny.status_code == 403
+
+        outsider_deny = client.post(
+            "/api/v1/sources/upload-pdf",
+            data={"project_id": proj_id},
+            files={"file": ("doc.pdf", valid_pdf, "application/pdf")},
+            headers=outsider,
+        )
+        assert outsider_deny.status_code == 403
+
+        # 3. Signature & invalid file rejection (empty, plain text, polyglot PNG+%PDF-, HTML)
+        for bad_name, bad_bytes, expected_code in [
+            ("empty.pdf", b"", "invalid_pdf_signature"),
+            ("notes.txt", b"Plain text payload without signature", "invalid_pdf_signature"),
+            ("polyglot.pdf", b"\x89PNG\r\n\x1a\n" + valid_pdf, "invalid_pdf_signature"),
+            ("login.pdf", b"<html><body>Sign in</body></html>", "pdf_disguised_html"),
+        ]:
+            bad_resp = client.post(
+                "/api/v1/sources/upload-pdf",
+                data={"project_id": proj_id},
+                files={"file": (bad_name, bad_bytes, "application/pdf")},
+                headers=alice,
+            )
+            assert bad_resp.status_code == 422
+            assert bad_resp.json()["error"]["code"] == expected_code
+
+        # 4. File size enforcement (413) & OS temp-file cleanup (>1MB SpooledTemporaryFile spill)
+        tmp_dir = tempfile.gettempdir()
+        before_tmp = set(os.listdir(tmp_dir))
+        orig_max_bytes = test_settings.PDF_MAX_DOWNLOAD_BYTES
+        test_settings.PDF_MAX_DOWNLOAD_BYTES = 1_200_000
+        try:
+            oversized_payload = valid_pdf + (b"\n%padding" * 170_000)  # ~1.36 MB (>1MB spool)
+            oversized_resp = client.post(
+                "/api/v1/sources/upload-pdf",
+                data={"project_id": proj_id},
+                files={"file": ("oversized.pdf", oversized_payload, "application/pdf")},
+                headers=alice,
+            )
+            assert oversized_resp.status_code == 413
+            assert oversized_resp.json()["error"]["code"] == "pdf_file_too_large"
+        finally:
+            test_settings.PDF_MAX_DOWNLOAD_BYTES = orig_max_bytes
+        after_tmp = set(os.listdir(tmp_dir))
+        assert after_tmp - before_tmp == set()
+
+        # 5. Failed-upload recovery:
+        # 5a) Valid v1 remains intact after corrupted upload on same filename, and later valid v2 recovers cleanly
+        v1_resp = client.post(
+            "/api/v1/sources/upload-pdf",
+            data={"project_id": proj_id},
+            files={"file": ("recovery.pdf", valid_pdf, "application/pdf")},
+            headers=alice,
+        )
+        assert v1_resp.status_code == 201
+        v1_active_id = v1_resp.json()["active_version_id"]
+
+        bad_reupload = client.post(
+            "/api/v1/sources/upload-pdf",
+            data={"project_id": proj_id},
+            files={"file": ("recovery.pdf", b"%PDF-1.7\nbroken", "application/pdf")},
+            headers=alice,
+        )
+        assert bad_reupload.status_code == 422
+
+        docs_after_bad = client.get(f"/api/v1/documents?project_id={proj_id}", headers=alice).json()
+        assert len(docs_after_bad) == 1
+        assert docs_after_bad[0]["active_version_id"] == v1_active_id
+        assert docs_after_bad[0]["status"] == "indexed"
+
+        # 5b) Transient Qdrant upsert failure leaves recoverable FAILED outbox + "indexing" status, then recovers
+        real_upsert = qdrant_client.upsert
+
+        def _failing_upsert(*args, **kwargs):
+            raise RuntimeError("Simulated Qdrant outage")
+
+        qdrant_client.upsert = _failing_upsert  # type: ignore[method-assign]
+        try:
+            outbox_fail_resp = client.post(
+                "/api/v1/sources/upload-pdf",
+                data={"project_id": proj_id},
+                files={
+                    "file": (
+                        "outbox_recover.pdf",
+                        _build_pdf_bytes(["Outbox transient failure recovery content."]),
+                        "application/pdf",
+                    )
+                },
+                headers=alice,
+            )
+            assert outbox_fail_resp.status_code == 201
+            assert outbox_fail_resp.json()["status"] == "indexing"
+        finally:
+            qdrant_client.upsert = real_upsert  # type: ignore[method-assign]
+
+        with session_scope(SessionLocal) as db:
+            failed_ev = db.scalar(
+                select(VectorCleanupOutbox).where(
+                    VectorCleanupOutbox.document_id == uuid.UUID(outbox_fail_resp.json()["id"]),
+                    VectorCleanupOutbox.operation_type == "upsert",
+                )
+            )
+            assert failed_ev is not None
+            assert failed_ev.status == OutboxStatus.PENDING.value
+            assert failed_ev.attempts == 1
+            assert "Simulated Qdrant outage" in (failed_ev.last_error or "")
+            processed = process_outbox_event(
+                db,
+                failed_ev.id,
+                qdrant=qdrant_store,
+                embedder=embedder,
+                storage=storage,
+                include_failed=True,
+            )
+            assert processed is not None
+            assert processed.status == OutboxStatus.COMPLETED.value
+
+        # Successful follow-up re-upload sets source status back to "indexed"
+        recovered_reupload = client.post(
+            "/api/v1/sources/upload-pdf",
+            data={"project_id": proj_id},
+            files={
+                "file": (
+                    "outbox_recover.pdf",
+                    _build_pdf_bytes(["Outbox transient failure recovery content."]),
+                    "application/pdf",
+                )
+            },
+            headers=alice,
+        )
+        assert recovered_reupload.status_code == 201
+        sources_list = client.get(f"/api/v1/sources?project_id={proj_id}", headers=alice).json()
+        rec_src = next(s for s in sources_list if s["canonical_url"] == "upload://local/outbox_recover.pdf")
+        assert rec_src["status"] == "indexed"
+    finally:
+        engine.dispose()

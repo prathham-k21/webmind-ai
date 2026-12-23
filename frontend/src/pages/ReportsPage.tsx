@@ -51,8 +51,13 @@ export function ReportsPage() {
 
   useEffect(() => {
     const list = reportsQuery.data;
-    if (!list || list.length === 0) {
-      setSelectedReportId(null);
+    if (!list) {
+      return;
+    }
+    if (list.length === 0) {
+      if (selectedReportId !== null) {
+        setSelectedReportId(null);
+      }
       return;
     }
     if (!selectedReportId || !list.some((r) => r.id === selectedReportId)) {
@@ -68,10 +73,15 @@ export function ReportsPage() {
         research_objective: objective.trim(),
         title: customTitle.trim() || null,
       }),
-    onSuccess: (created) => {
+    onSuccess: async (created) => {
       setActionError(null);
       setObjective("");
       setCustomTitle("");
+      await queryClient.cancelQueries({ queryKey: ["reports", selectedProjectId] });
+      queryClient.setQueryData<ReportResponse[]>(
+        ["reports", selectedProjectId],
+        (prev) => (prev ? [created, ...prev.filter((item) => item.id !== created.id)] : [created]),
+      );
       setSelectedReportId(created.id);
       void queryClient.invalidateQueries({ queryKey: ["reports", selectedProjectId] });
     },
@@ -109,7 +119,9 @@ export function ReportsPage() {
   }
 
   const activeReport =
-    reportsQuery.data?.find((item) => item.id === selectedReportId) ?? null;
+    reportsQuery.data?.find((item) => item.id === selectedReportId) ??
+    reportsQuery.data?.[0] ??
+    null;
   const activeCitations: CitationItem[] =
     activeReport?.evidence_and_citations.map(toCitationItem) ?? [];
 
@@ -329,14 +341,20 @@ export function ReportsPage() {
                                   )}
                                 </div>
                               </div>
-                              <a
-                                href={src.canonical_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="mt-1 block break-all text-sky-400 hover:underline"
-                              >
-                                {src.canonical_url}
-                              </a>
+                              {src.canonical_url.startsWith("http") ? (
+                                <a
+                                  href={src.canonical_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="mt-1 block break-all text-sky-400 hover:underline"
+                                >
+                                  {src.canonical_url}
+                                </a>
+                              ) : (
+                                <p className="mt-1 break-all text-slate-400">
+                                  Local PDF upload ({src.canonical_url})
+                                </p>
+                              )}
                             </li>
                           );
                         })}
@@ -469,14 +487,18 @@ export function ReportsPage() {
                             </span>{" "}
                             {ref.title}
                             {ref.page_label ? ` (${ref.page_label})` : ""} —{" "}
-                            <a
-                              href={ref.canonical_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="break-all text-sky-400 hover:underline"
-                            >
-                              {ref.canonical_url}
-                            </a>
+                            {ref.canonical_url.startsWith("http") ? (
+                              <a
+                                href={ref.canonical_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="break-all text-sky-400 hover:underline"
+                              >
+                                {ref.canonical_url}
+                              </a>
+                            ) : (
+                              <span className="break-all text-slate-400">{ref.canonical_url}</span>
+                            )}
                           </li>
                         ))}
                       </ul>

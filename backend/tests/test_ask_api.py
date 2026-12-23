@@ -332,7 +332,7 @@ def test_ask_authorization_workspace_project_source_and_conversation_isolation(
     assert body["answer"] == "Qdrant indexes dense embeddings for WebMind [1]."
     assert body["insufficient_evidence"] is False
     assert body["turn_number"] == 1
-    assert body["remaining_turns"] == 3
+    assert body["remaining_turns"] is None
     assert len(body["citations"]) == 1
     assert body["citations"][0]["chunk_id"] == str(chunk_a_list[0])
     assert body["citations"][0]["canonical_url"] == "https://docs.example.com/qdrant"
@@ -476,7 +476,7 @@ def test_ask_followup_four_turn_limit_fresh_retrieval_and_error_handling(
     assert r1.status_code == 200
     conv_id = r1.json()["conversation_id"]
     assert r1.json()["turn_number"] == 1
-    assert r1.json()["remaining_turns"] == 3
+    assert r1.json()["remaining_turns"] is None
 
     # Turn 2 follow-up ("What port does it listen on?"): fresh retrieval hits port 9000 chunk,
     # earlier assistant note is explicitly non-authoritative inside <conversation_context>
@@ -494,7 +494,7 @@ def test_ask_followup_four_turn_limit_fresh_retrieval_and_error_handling(
     )
     assert r2.status_code == 200
     assert r2.json()["turn_number"] == 2
-    assert r2.json()["remaining_turns"] == 2
+    assert r2.json()["remaining_turns"] is None
     assert r2.json()["citations"][0]["chunk_id"] == str(chunk_ids[0])
     prompt_t2, cfg_t2 = mock_llm.calls[0]
     assert "CONVERSATION CONTEXT" in prompt_t2
@@ -518,7 +518,7 @@ def test_ask_followup_four_turn_limit_fresh_retrieval_and_error_handling(
         },
         headers=alice,
     )
-    assert r3.status_code == 200 and r3.json()["turn_number"] == 3 and r3.json()["remaining_turns"] == 1
+    assert r3.status_code == 200 and r3.json()["turn_number"] == 3 and r3.json()["remaining_turns"] is None
 
     # Simulate transient LLM timeout BEFORE turn 4 succeeds: turn count must NOT increment
     mock_llm.raise_on_generate = ProviderTimeoutError("Simulated Ollama timeout.")
@@ -535,35 +535,103 @@ def test_ask_followup_four_turn_limit_fresh_retrieval_and_error_handling(
     assert err_resp.status_code == 504
     assert err_resp.json()["error"]["code"] == "llm_provider_timeout"
 
-    # Retry Turn 4 cleanly
+    # Continue seamlessly through 12 consecutive turns (proving removal of 4-turn limit)
+    # with bounded history passed to the LLM and topic switches retrieving independently.
     mock_llm.raise_on_generate = None
-    r4 = client.post(
-        "/api/v1/ask",
-        json={
-            "workspace_id": str(ws_id),
-            "project_id": str(proj_id),
-            "conversation_id": conv_id,
-            "question": "Confirm Turn 4?",
-        },
-        headers=alice,
-    )
-    assert r4.status_code == 200
-    assert r4.json()["turn_number"] == 4
-    assert r4.json()["remaining_turns"] == 0
+    for idx in range(4, 13):
+        if idx == 7:
+            # Insufficient-evidence style response mid-conversation does not break later turns
+            mock_llm.next_answer = "I could not find sufficient evidence in the indexed sources to answer this question."
+            q_text = "What does this knowledge base say about quantum Mars rovers?"
+        elif idx == 8:
+            # Explicit topic switch back to MinIO storage retrieves fresh chunks cleanly
+            mock_llm.next_answer = "MinIO stores raw crawl snapshots on port 9000 [1]."
+            q_text = "How does MinIO storage handle raw crawl snapshots on port 9000?"
+        elif idx == 12:
+            # True dependent follow-up on Turn 12 tests bounded context window
+            mock_llm.next_answer = "Yes, it runs on port 9000 [1]."
+            q_text = "How does that work?"
+        else:
+            mock_llm.next_answer = f"Turn {idx} grounded answer about port 9000 [1]."
+            q_text = f"Follow-up question {idx}: does that use port 9000?"
+        turn_resp = client.post(
+            "/api/v1/ask",
+            json={
+                "workspace_id": str(ws_id),
+                "project_id": str(proj_id),
+                "conversation_id": conv_id,
+                "question": q_text,
+            },
+            headers=alice,
+        )
+        assert turn_resp.status_code == 200
+        assert turn_resp.json()["turn_number"] == idx
+        assert turn_resp.json()["remaining_turns"] is None
 
-    # Turn 5 rejected cleanly with 409 Conflict
-    r5 = client.post(
-        "/api/v1/ask",
-        json={
-            "workspace_id": str(ws_id),
-            "project_id": str(proj_id),
-            "conversation_id": conv_id,
-            "question": "Turn 5 beyond limit?",
-        },
+    # Turn 12 dependent follow-up must keep bounded history (earliest Turn 1 omitted)
+    prompt_t12, _ = mock_llm.calls[-1]
+    assert "CONVERSATION CONTEXT" in prompt_t12
+    assert "What does MinIO storage do?" not in prompt_t12
+    assert len(prompt_t12) <= 6500
+
+    # Browser refresh persistence endpoints restore all 12 turns safely with ownership checks
+    latest_resp = client.get(
+        f"/api/v1/ask/conversations/latest?workspace_id={ws_id}&project_id={proj_id}",
         headers=alice,
     )
-    assert r5.status_code == 409
-    assert r5.json()["error"]["code"] == "conversation_turn_limit_reached"
+    assert latest_resp.status_code == 200
+    latest_body = latest_resp.json()
+    assert latest_body["id"] == conv_id
+    assert latest_body["user_turn_count"] == 12
+    assert len(latest_body["messages"]) == 24
+    assert latest_body["messages"][-1]["turn_number"] == 12
+
+    detail_resp = client.get(
+        f"/api/v1/ask/conversations/{conv_id}?workspace_id={ws_id}&project_id={proj_id}",
+        headers=alice,
+    )
+    assert detail_resp.status_code == 200
+    assert detail_resp.json()["user_turn_count"] == 12
+
+    # Concurrent requests on the same conversation serialize turns cleanly (13 and 14)
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _ask_concurrent(q: str):
+        return client.post(
+            "/api/v1/ask",
+            json={
+                "workspace_id": str(ws_id),
+                "project_id": str(proj_id),
+                "conversation_id": conv_id,
+                "question": q,
+            },
+            headers=alice,
+        )
+
+    mock_llm.next_answer = "Concurrent answer [1]."
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_ask_concurrent, "Concurrent follow-up about port 9000 alpha?")
+        f2 = pool.submit(_ask_concurrent, "Concurrent follow-up about port 9000 beta?")
+        c1 = f1.result()
+        c2 = f2.result()
+    assert c1.status_code == 200 and c2.status_code == 200
+    assert sorted([c1.json()["turn_number"], c2.json()["turn_number"]]) == [13, 14]
+
+    final_detail = client.get(
+        f"/api/v1/ask/conversations/{conv_id}?workspace_id={ws_id}&project_id={proj_id}",
+        headers=alice,
+    )
+    assert final_detail.status_code == 200
+    assert final_detail.json()["user_turn_count"] == 14
+    assert len(final_detail.json()["messages"]) == 28
+
+    # Other user cannot read Alice's persisted conversation
+    bob = _auth_headers(client, "bob-conv-read@webmind.test")
+    bob_deny = client.get(
+        f"/api/v1/ask/conversations/{conv_id}?workspace_id={ws_id}&project_id={proj_id}",
+        headers=bob,
+    )
+    assert bob_deny.status_code == 403
 
 
 def test_ask_streaming_sse_events_persistence_and_midstream_errors(
@@ -632,7 +700,7 @@ def test_ask_streaming_sse_events_persistence_and_midstream_errors(
     assert final_payload["citation_validation"]["invalid_citation_ids"] == [99]
     assert final_payload["citations"][0]["chunk_id"] == str(chunk_ids[0])
     assert final_payload["turn_number"] == 1
-    assert final_payload["remaining_turns"] == 3
+    assert final_payload["remaining_turns"] is None
     conv_id = final_payload["conversation_id"]
 
     # Mid-stream provider error emits error event without advancing turn count
@@ -670,16 +738,67 @@ def test_ask_streaming_sse_events_persistence_and_midstream_errors(
         engine.dispose()
 
 
+def test_ask_rate_limit_enforces_configured_limit(client: TestClient, test_settings: Settings):
+    embedder = _TopicStubEmbedder()
+    mock_llm = _RecordingMockLLM()
+    client.app.dependency_overrides[get_embedding_provider] = lambda: embedder
+    client.app.dependency_overrides[get_llm_provider] = lambda: mock_llm
+    test_settings.ASK_RATE_LIMIT_PER_MINUTE = 2
+
+    alice = _auth_headers(client, "alice-ratelimit@webmind.test")
+    ws_id, proj_id, _, _ = _seed_workspace_knowledge(
+        client,
+        test_settings,
+        embedder,
+        headers=alice,
+        ws_name="Rate WS",
+        proj_name="Rate Proj",
+        chunks=[
+            (
+                "https://docs.example.com/rate",
+                "Rate Doc",
+                "PostgreSQL supports transactional DDL.",
+            )
+        ],
+    )
+    mock_llm.next_answer = "PostgreSQL supports transactional DDL [1]."
+    for idx in range(2):
+        ok = client.post(
+            "/api/v1/ask",
+            json={
+                "workspace_id": str(ws_id),
+                "project_id": str(proj_id),
+                "question": f"Rate test {idx + 1}?",
+            },
+            headers=alice,
+        )
+        assert ok.status_code == 200
+
+    blocked = client.post(
+        "/api/v1/ask",
+        json={
+            "workspace_id": str(ws_id),
+            "project_id": str(proj_id),
+            "question": "Rate test 3?",
+        },
+        headers=alice,
+    )
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "rate_limit_exceeded"
+
+
 def test_ask_openapi_documentation_contract(client: TestClient):
     schema = client.get("/openapi.json").json()
     paths = schema["paths"]
     assert "/api/v1/ask" in paths
     assert "/api/v1/ask/stream" in paths
+    assert "/api/v1/ask/conversations/latest" in paths
+    assert "/api/v1/ask/conversations/{conversation_id}" in paths
 
     post_ask = paths["/api/v1/ask"]["post"]
     assert "401" in post_ask["responses"]
     assert "403" in post_ask["responses"]
-    assert "409" in post_ask["responses"]
+    assert "429" in post_ask["responses"]
     assert "HTTPBearer" in json.dumps(post_ask["security"])
 
     post_stream = paths["/api/v1/ask/stream"]["post"]

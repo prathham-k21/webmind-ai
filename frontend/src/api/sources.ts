@@ -1,4 +1,4 @@
-import { apiRequest } from "./client";
+import { apiRequest, apiUploadFormData } from "./client";
 import type {
   CrawlJob,
   DataSource,
@@ -17,6 +17,13 @@ export function createSource(projectId: string, url: string): Promise<DataSource
     method: "POST",
     body: JSON.stringify({ project_id: projectId, url }),
   });
+}
+
+export function uploadPdfSource(projectId: string, file: File): Promise<DocumentMetadata> {
+  const form = new FormData();
+  form.append("project_id", projectId);
+  form.append("file", file);
+  return apiUploadFormData<DocumentMetadata>("/api/v1/sources/upload-pdf", form);
 }
 
 export function deleteSource(sourceId: string): Promise<void> {

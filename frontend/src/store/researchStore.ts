@@ -24,8 +24,6 @@ interface ResearchState {
   selectedDocumentId: string | null;
   conversationId: string | null;
   conversationTurnCount: number;
-  maxTurns: number;
-  conversationExhausted: boolean;
   turns: ConversationTurnEntry[];
   selectedCitation: CitationItem | null;
   setSelectedWorkspaceId: (workspaceId: string | null) => void;
@@ -33,13 +31,16 @@ interface ResearchState {
   setSelectedDocumentId: (documentId: string | null) => void;
   setSelectedCitation: (citation: CitationItem | null) => void;
   resetConversation: () => void;
-  setConversationExhausted: (exhausted: boolean, maxTurns?: number) => void;
   addTurn: (entry: ConversationTurnEntry) => void;
   updateTurn: (id: string, patch: Partial<ConversationTurnEntry>) => void;
   setConversationMeta: (meta: {
     conversationId: string;
     turnNumber: number;
-    maxTurns?: number;
+  }) => void;
+  hydrateConversation: (meta: {
+    conversationId: string | null;
+    turnCount: number;
+    turns: ConversationTurnEntry[];
   }) => void;
 }
 
@@ -49,8 +50,6 @@ export const useResearchStore = create<ResearchState>((set) => ({
   selectedDocumentId: null,
   conversationId: null,
   conversationTurnCount: 0,
-  maxTurns: 4,
-  conversationExhausted: false,
   turns: [],
   selectedCitation: null,
 
@@ -65,7 +64,6 @@ export const useResearchStore = create<ResearchState>((set) => ({
         selectedDocumentId: null,
         conversationId: null,
         conversationTurnCount: 0,
-        conversationExhausted: false,
         turns: [],
         selectedCitation: null,
       };
@@ -81,7 +79,6 @@ export const useResearchStore = create<ResearchState>((set) => ({
         selectedDocumentId: null,
         conversationId: null,
         conversationTurnCount: 0,
-        conversationExhausted: false,
         turns: [],
         selectedCitation: null,
       };
@@ -94,16 +91,9 @@ export const useResearchStore = create<ResearchState>((set) => ({
     set({
       conversationId: null,
       conversationTurnCount: 0,
-      conversationExhausted: false,
       turns: [],
       selectedCitation: null,
     }),
-
-  setConversationExhausted: (exhausted, maxTurns) =>
-    set((state) => ({
-      conversationExhausted: exhausted,
-      maxTurns: maxTurns ?? state.maxTurns,
-    })),
 
   addTurn: (entry) => set((state) => ({ turns: [...state.turns, entry] })),
 
@@ -112,14 +102,17 @@ export const useResearchStore = create<ResearchState>((set) => ({
       turns: state.turns.map((item) => (item.id === id ? { ...item, ...patch } : item)),
     })),
 
-  setConversationMeta: ({ conversationId, turnNumber, maxTurns }) =>
-    set((state) => {
-      const limit = maxTurns ?? state.maxTurns;
-      return {
-        conversationId,
-        conversationTurnCount: turnNumber,
-        maxTurns: limit,
-        conversationExhausted: turnNumber >= limit,
-      };
+  setConversationMeta: ({ conversationId, turnNumber }) =>
+    set({
+      conversationId,
+      conversationTurnCount: turnNumber,
+    }),
+
+  hydrateConversation: ({ conversationId, turnCount, turns }) =>
+    set({
+      conversationId,
+      conversationTurnCount: turnCount,
+      turns,
+      selectedCitation: null,
     }),
 }));

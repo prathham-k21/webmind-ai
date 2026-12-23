@@ -24,6 +24,7 @@ def build_engine(
     is_sqlite = database_url.startswith("sqlite")
     if is_sqlite:
         connect_args["check_same_thread"] = False
+        connect_args["timeout"] = 30.0
         engine = create_engine(
             database_url,
             pool_pre_ping=pool_pre_ping,

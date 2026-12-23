@@ -1,9 +1,10 @@
 """Pydantic request and response schemas for M4.5 grounded Ask & follow-up endpoints."""
 
+from datetime import datetime
 from typing import Annotated, Literal
 import uuid
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 
 class AskRequest(BaseModel):
@@ -84,7 +85,32 @@ class AskResponse(BaseModel):
     insufficient_evidence_reason: str | None = None
     citation_validation: CitationValidationResponse
     conversation_id: uuid.UUID
-    turn_number: int = Field(ge=1, le=10)
-    remaining_turns: int = Field(ge=0)
+    turn_number: int = Field(ge=1)
+    remaining_turns: int | None = None
     retrieval_metadata: RetrievalMetadataResponse
     llm_metadata: LLMMetadataResponse | None = None
+
+
+class ConversationMessageRead(BaseModel):
+    """Persisted user question or assistant answer message in a ResearchConversation."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    turn_number: int
+    role: Literal["user", "assistant"]
+    content: str
+    insufficient_evidence: bool
+    created_at: datetime
+
+
+class ConversationDetailResponse(BaseModel):
+    """Persisted conversation metadata and ordered message history for UI reload."""
+
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    project_id: uuid.UUID
+    user_turn_count: int
+    messages: list[ConversationMessageRead]
+    created_at: datetime
+    updated_at: datetime

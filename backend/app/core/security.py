@@ -84,13 +84,20 @@ def decode_access_token(token: str, settings: Settings) -> dict[str, Any]:
 
 
 class SlidingWindowRateLimiter:
-    """Thread-safe per-key sliding window rate limiter for auth endpoints."""
+    """Thread-safe per-key sliding window rate limiter for auth and ask endpoints."""
 
     def __init__(self) -> None:
         self._hits: dict[str, deque[float]] = defaultdict(deque)
         self._lock = Lock()
 
-    def check(self, key: str, *, max_requests: int, window_seconds: int) -> None:
+    def check(
+        self,
+        key: str,
+        *,
+        max_requests: int,
+        window_seconds: int,
+        detail_message: str = "Too many authentication attempts. Please try again shortly.",
+    ) -> None:
         now = time.monotonic()
         cutoff = now - window_seconds
         with self._lock:
@@ -99,7 +106,7 @@ class SlidingWindowRateLimiter:
                 bucket.popleft()
             if len(bucket) >= max_requests:
                 raise AppError(
-                    "Too many authentication attempts. Please try again shortly.",
+                    detail_message,
                     code="rate_limit_exceeded",
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 )
@@ -111,6 +118,7 @@ class SlidingWindowRateLimiter:
 
 
 auth_rate_limiter = SlidingWindowRateLimiter()
+ask_rate_limiter = SlidingWindowRateLimiter()
 
 
 def enforce_auth_rate_limit(request: Request, settings: Settings, action: str) -> None:
@@ -121,4 +129,16 @@ def enforce_auth_rate_limit(request: Request, settings: Settings, action: str) -
         key,
         max_requests=settings.AUTH_RATE_LIMIT_MAX_REQUESTS,
         window_seconds=settings.AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    )
+
+
+def enforce_ask_rate_limit(request: Request, settings: Settings, user_id: object) -> None:
+    """Rate-limit research Ask calls per authenticated user to protect local LLM resources."""
+    client_host = request.client.host if request.client else "unknown"
+    key = f"ask:{user_id}:{client_host}"
+    ask_rate_limiter.check(
+        key,
+        max_requests=settings.ASK_RATE_LIMIT_PER_MINUTE,
+        window_seconds=60,
+        detail_message="Too many research questions sent too quickly. Please wait a moment and try again.",
     )

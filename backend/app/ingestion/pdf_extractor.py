@@ -71,7 +71,7 @@ def validate_pdf_signature(raw_bytes: bytes) -> None:
     stripped = head.lstrip(b" \t\r\n\x00\xef\xbb\xbf")
     lowered = stripped.lower()
 
-    if _PDF_MAGIC not in head:
+    if not stripped.startswith(_PDF_MAGIC):
         if lowered.startswith(_HTML_SNIFF_PREFIXES) or b"<html" in lowered[:256]:
             raise PDFExtractionError(
                 "Response returned HTML/XML content instead of a valid PDF.",

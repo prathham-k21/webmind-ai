@@ -122,8 +122,9 @@ def is_blocked_executable_url(url: str) -> bool:
 
 
 def is_pdf_url_hint(url: str) -> bool:
-    """Return True if URL path explicitly ends with .pdf."""
-    return urlparse(url).path.lower().endswith(".pdf")
+    """Return True if URL path explicitly ends with .pdf or targets a /pdf/ document path."""
+    path = urlparse(url).path.lower()
+    return path.endswith(".pdf") or "/pdf/" in path or path == "/pdf"
 
 
 def is_pdf_content_type(

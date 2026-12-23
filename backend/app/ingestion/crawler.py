@@ -131,8 +131,9 @@ class WebsiteCrawler:
         pdf_count = 0
 
         max_pages = 1 if crawl_mode == "single" else self.policy.max_pages
+        max_attempts = 1 if crawl_mode == "single" else max_pages * 3
 
-        while queue and (len(results) + len(errors)) < max_pages:
+        while queue and len(results) < max_pages and (len(results) + len(errors)) < max_attempts:
             if should_cancel and should_cancel():
                 cancelled = True
                 break
@@ -202,7 +203,11 @@ class WebsiteCrawler:
                 )
 
                 if crawl_mode == "domain" and depth < self.policy.max_depth:
-                    for link in parsed.links:
+                    prioritized_links = sorted(
+                        parsed.links,
+                        key=lambda link: 0 if is_pdf_url_hint(link) else 1,
+                    )
+                    for link in prioritized_links:
                         if not self.policy.pdf_download_enabled and is_pdf_url_hint(link):
                             continue
                         if len(seen_hashes) >= max_pages * 3:

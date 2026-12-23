@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { cancelCrawlJob, listCrawlJobs } from "../api/crawlJobs";
@@ -10,6 +10,7 @@ import {
   listDocumentVersions,
   listSources,
   triggerSourceCrawl,
+  uploadPdfSource,
 } from "../api/sources";
 import { useResearchStore } from "../store/researchStore";
 import { StatusBadge } from "./StatusBadge";
@@ -32,10 +33,13 @@ export function SourcesAndCrawlPanel({ projectId }: SourcesAndCrawlPanelProps) {
   const setSelectedDocumentId = useResearchStore((state) => state.setSelectedDocumentId);
 
   const [sourceUrl, setSourceUrl] = useState("");
+  const [selectedPdfFile, setSelectedPdfFile] = useState<File | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const [crawlMode, setCrawlMode] = useState<"single" | "domain">("single");
   const [maxDepth, setMaxDepth] = useState(1);
   const [maxPages, setMaxPages] = useState(10);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
   const crawlJobsQuery = useQuery({
     queryKey: ["crawlJobs", projectId],
@@ -82,12 +86,40 @@ export function SourcesAndCrawlPanel({ projectId }: SourcesAndCrawlPanelProps) {
       createSource(vars.projectId, vars.url),
     onSuccess: () => {
       setActionError(null);
+      setActionSuccess(null);
       setSourceUrl("");
       void queryClient.invalidateQueries({ queryKey: ["sources", projectId] });
       void queryClient.invalidateQueries({ queryKey: ["documents", projectId] });
     },
     onError: (err) => {
+      setActionSuccess(null);
       setActionError(err instanceof Error ? err.message : "Failed to register source.");
+    },
+  });
+
+  const uploadPdfMutation = useMutation({
+    mutationFn: (vars: { projectId: string; file: File }) =>
+      uploadPdfSource(vars.projectId, vars.file),
+    onSuccess: (doc) => {
+      setActionError(null);
+      const pageLabel = doc.active_page_count ? ` (${doc.active_page_count} pages)` : "";
+      const truncNote = doc.active_truncated_pages
+        ? " — truncated at configured 200-page extraction limit"
+        : "";
+      setActionSuccess(`Indexed local PDF "${doc.title || doc.canonical_url}"${pageLabel}${truncNote}.`);
+      setSelectedPdfFile(null);
+      if (pdfInputRef.current) {
+        pdfInputRef.current.value = "";
+      }
+      setSelectedDocumentId(doc.id);
+      void queryClient.invalidateQueries({ queryKey: ["sources", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["documents", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["documentVersions", doc.id] });
+      void queryClient.invalidateQueries({ queryKey: ["documentChunks", doc.id] });
+    },
+    onError: (err) => {
+      setActionSuccess(null);
+      setActionError(err instanceof Error ? err.message : "Failed to upload PDF.");
     },
   });
 
@@ -151,6 +183,14 @@ export function SourcesAndCrawlPanel({ projectId }: SourcesAndCrawlPanelProps) {
     createSourceMutation.mutate({ projectId, url: trimmed });
   }
 
+  function handleUploadPdf(e: FormEvent) {
+    e.preventDefault();
+    if (!projectId || !selectedPdfFile) {
+      return;
+    }
+    uploadPdfMutation.mutate({ projectId, file: selectedPdfFile });
+  }
+
   return (
     <div className="space-y-6">
       {actionError && (
@@ -159,6 +199,14 @@ export function SourcesAndCrawlPanel({ projectId }: SourcesAndCrawlPanelProps) {
           className="rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-sm text-rose-200"
         >
           {actionError}
+        </div>
+      )}
+      {actionSuccess && (
+        <div
+          role="status"
+          className="rounded-xl border border-emerald-500/40 bg-emerald-950/40 px-4 py-3 text-sm text-emerald-200"
+        >
+          {actionSuccess}
         </div>
       )}
 
@@ -226,6 +274,36 @@ export function SourcesAndCrawlPanel({ projectId }: SourcesAndCrawlPanelProps) {
               </button>
             </form>
 
+            <form
+              onSubmit={handleUploadPdf}
+              className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/50 px-3.5 py-2.5"
+            >
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <label
+                  htmlFor="local-pdf-upload"
+                  className="text-xs font-medium text-slate-300"
+                >
+                  Upload Local PDF
+                </label>
+                <input
+                  id="local-pdf-upload"
+                  ref={pdfInputRef}
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  aria-label="Upload Local PDF"
+                  onChange={(e) => setSelectedPdfFile(e.target.files?.[0] ?? null)}
+                  className="min-w-0 flex-1 text-xs text-slate-300 file:mr-2.5 file:rounded-md file:border file:border-slate-700 file:bg-slate-900 file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-slate-200 hover:file:border-indigo-500"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={!selectedPdfFile || uploadPdfMutation.isPending}
+                className="rounded-lg border border-amber-500/40 bg-amber-600/20 px-3 py-1.5 text-xs font-medium text-amber-200 transition hover:bg-amber-600/40 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {uploadPdfMutation.isPending ? "Indexing PDF..." : "Upload PDF"}
+              </button>
+            </form>
+
             <div className="mt-4 space-y-2">
               {sourcesQuery.isLoading && (
                 <p className="text-sm text-slate-400">Loading sources...</p>
@@ -251,21 +329,27 @@ export function SourcesAndCrawlPanel({ projectId }: SourcesAndCrawlPanelProps) {
                       <p className="text-xs text-slate-400">{source.domain}</p>
                     </div>
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={startCrawlMutation.isPending}
-                        onClick={() =>
-                          startCrawlMutation.mutate({
-                            sourceId: source.id,
-                            mode: crawlMode,
-                            maxDepth,
-                            maxPages,
-                          })
-                        }
-                        className="rounded-md border border-indigo-500/40 bg-indigo-600/20 px-2.5 py-1 text-xs font-medium text-indigo-300 hover:bg-indigo-600/40 disabled:opacity-50"
-                      >
-                        {source.status === "failed" ? "Retry Crawl" : "Start Crawl"}
-                      </button>
+                      {source.domain === "local-upload" ? (
+                        <span className="rounded border border-amber-500/30 bg-amber-950/40 px-2 py-0.5 text-[11px] text-amber-200">
+                          Local Upload
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={startCrawlMutation.isPending}
+                          onClick={() =>
+                            startCrawlMutation.mutate({
+                              sourceId: source.id,
+                              mode: crawlMode,
+                              maxDepth,
+                              maxPages,
+                            })
+                          }
+                          className="rounded-md border border-indigo-500/40 bg-indigo-600/20 px-2.5 py-1 text-xs font-medium text-indigo-300 hover:bg-indigo-600/40 disabled:opacity-50"
+                        >
+                          {source.status === "failed" ? "Retry Crawl" : "Start Crawl"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => deleteSourceMutation.mutate(source.id)}
@@ -319,6 +403,11 @@ export function SourcesAndCrawlPanel({ projectId }: SourcesAndCrawlPanelProps) {
                               {doc.active_page_count} {doc.active_page_count === 1 ? "page" : "pages"}
                             </span>
                           ) : null}
+                          {doc.active_truncated_pages && (
+                            <span className="rounded border border-amber-500/40 bg-amber-950/60 px-1.5 py-0.5 text-[10px] text-amber-200">
+                              Truncated at 200p
+                            </span>
+                          )}
                           <StatusBadge status={doc.status} />
                         </div>
                       </div>

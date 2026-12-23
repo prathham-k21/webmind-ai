@@ -1,15 +1,59 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
-import { askQuestion, streamAskQuestion } from "../api/ask";
-import { ApiClientError } from "../api/client";
+import {
+  askQuestion,
+  getConversation,
+  getLatestConversation,
+  streamAskQuestion,
+} from "../api/ask";
 import { listSources } from "../api/sources";
 import { AppShell } from "../components/AppShell";
 import { CitationInspector, formatPdfPageLabel } from "../components/CitationInspector";
 import { CitationText } from "../components/CitationText";
 import { useResearchContext } from "../hooks/useResearchContext";
-import { useResearchStore } from "../store/researchStore";
+import { useResearchStore, type ConversationTurnEntry } from "../store/researchStore";
+import type { ConversationMessage } from "../types/research";
+
+function convStorageKey(projectId: string): string {
+  return `webmind.activeConv.${projectId}`;
+}
+
+function buildTurnsFromMessages(messages: ConversationMessage[]): ConversationTurnEntry[] {
+  const byTurn = new Map<
+    number,
+    { question?: string; answer?: string; insufficient?: boolean; id?: string }
+  >();
+  for (const msg of messages) {
+    const slot = byTurn.get(msg.turn_number) ?? {};
+    if (msg.role === "user") {
+      slot.question = msg.content;
+      slot.id = msg.id;
+    } else {
+      slot.answer = msg.content;
+      slot.insufficient = msg.insufficient_evidence;
+    }
+    byTurn.set(msg.turn_number, slot);
+  }
+  return Array.from(byTurn.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([turnNumber, slot]) => ({
+      id: slot.id ?? `persisted-turn-${turnNumber}`,
+      question: slot.question ?? "",
+      answer: slot.answer ?? "",
+      streaming: false,
+      insufficientEvidence: Boolean(slot.insufficient),
+      insufficientEvidenceReason: null,
+      citations: [],
+      citationsValidated: true,
+      citationValidation: null,
+      retrievalMetadata: null,
+      llmMetadata: null,
+      turnNumber,
+      error: null,
+    }));
+}
 
 export function ResearchAssistantPage() {
   const { selectedWorkspaceId, selectedProjectId, currentWorkspace, currentProject } =
@@ -17,16 +61,14 @@ export function ResearchAssistantPage() {
 
   const conversationId = useResearchStore((state) => state.conversationId);
   const conversationTurnCount = useResearchStore((state) => state.conversationTurnCount);
-  const maxTurns = useResearchStore((state) => state.maxTurns);
-  const conversationExhausted = useResearchStore((state) => state.conversationExhausted);
   const turns = useResearchStore((state) => state.turns);
   const selectedCitation = useResearchStore((state) => state.selectedCitation);
   const setSelectedCitation = useResearchStore((state) => state.setSelectedCitation);
   const resetConversation = useResearchStore((state) => state.resetConversation);
-  const setConversationExhausted = useResearchStore((state) => state.setConversationExhausted);
   const addTurn = useResearchStore((state) => state.addTurn);
   const updateTurn = useResearchStore((state) => state.updateTurn);
   const setConversationMeta = useResearchStore((state) => state.setConversationMeta);
+  const hydrateConversation = useResearchStore((state) => state.hydrateConversation);
 
   const [question, setQuestion] = useState("");
   const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>([]);
@@ -40,6 +82,51 @@ export function ResearchAssistantPage() {
     enabled: Boolean(selectedProjectId),
   });
 
+  // Restore persisted conversation turns after browser reload cleanly
+  useEffect(() => {
+    if (!selectedWorkspaceId || !selectedProjectId) {
+      return;
+    }
+    if (turns.length > 0) {
+      return;
+    }
+    const stored = window.sessionStorage.getItem(convStorageKey(selectedProjectId));
+    if (stored === "new") {
+      return;
+    }
+
+    let cancelled = false;
+    async function restore() {
+      try {
+        const detail =
+          stored && stored !== "new"
+            ? await getConversation(stored, selectedWorkspaceId!, selectedProjectId!)
+            : await getLatestConversation(selectedWorkspaceId!, selectedProjectId!);
+        if (!cancelled && detail && detail.messages.length > 0) {
+          window.sessionStorage.setItem(convStorageKey(selectedProjectId!), detail.id);
+          hydrateConversation({
+            conversationId: detail.id,
+            turnCount: detail.user_turn_count,
+            turns: buildTurnsFromMessages(detail.messages),
+          });
+        }
+      } catch {
+        // Ignore stale or unauthenticated conversation restore gracefully.
+      }
+    }
+    void restore();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedWorkspaceId, selectedProjectId, turns.length, hydrateConversation]);
+
+  function handleNewConversation() {
+    if (selectedProjectId) {
+      window.sessionStorage.setItem(convStorageKey(selectedProjectId), "new");
+    }
+    resetConversation();
+  }
+
   function toggleSourceFilter(sourceId: string) {
     setSelectedSourceIds((prev) =>
       prev.includes(sourceId) ? prev.filter((id) => id !== sourceId) : [...prev, sourceId],
@@ -52,7 +139,7 @@ export function ResearchAssistantPage() {
       return;
     }
     const trimmed = question.trim();
-    if (!trimmed || isSubmitting || conversationExhausted) {
+    if (!trimmed || isSubmitting) {
       return;
     }
 
@@ -116,8 +203,10 @@ export function ResearchAssistantPage() {
             setConversationMeta({
               conversationId: ev.conversation_id,
               turnNumber: ev.turn_number,
-              maxTurns: ev.turn_number + ev.remaining_turns,
             });
+            if (selectedProjectId) {
+              window.sessionStorage.setItem(convStorageKey(selectedProjectId), ev.conversation_id);
+            }
             if (ev.citations.length > 0) {
               setSelectedCitation(ev.citations[0]);
             }
@@ -148,17 +237,16 @@ export function ResearchAssistantPage() {
         setConversationMeta({
           conversationId: res.conversation_id,
           turnNumber: res.turn_number,
-          maxTurns: res.turn_number + res.remaining_turns,
         });
+        if (selectedProjectId) {
+          window.sessionStorage.setItem(convStorageKey(selectedProjectId), res.conversation_id);
+        }
         if (res.citations.length > 0) {
           setSelectedCitation(res.citations[0]);
         }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to answer research question.";
-      if (err instanceof ApiClientError && err.statusCode === 409) {
-        setConversationExhausted(true, maxTurns);
-      }
       updateTurn(localTurnId, {
         streaming: false,
         citationsValidated: false,
@@ -171,7 +259,6 @@ export function ResearchAssistantPage() {
   }
 
   const allTurnCitations = turns.flatMap((t) => t.citations);
-  const remainingTurns = Math.max(0, maxTurns - conversationTurnCount);
 
   return (
     <AppShell>
@@ -188,18 +275,14 @@ export function ResearchAssistantPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-xs">
-            <span
-              className={`rounded-full border px-3 py-1 font-medium ${
-                conversationExhausted
-                  ? "border-amber-500/40 bg-amber-950/50 text-amber-200"
-                  : "border-slate-700 bg-slate-950 text-slate-300"
-              }`}
-            >
-              Turn {conversationTurnCount} of {maxTurns} · {remainingTurns} remaining
+            <span className="rounded-full border border-slate-700 bg-slate-950 px-3 py-1 font-medium text-slate-300">
+              {conversationTurnCount > 0
+                ? `Active Conversation · Turn ${conversationTurnCount}`
+                : "New Conversation"}
             </span>
             <button
               type="button"
-              onClick={resetConversation}
+              onClick={handleNewConversation}
               disabled={isSubmitting}
               className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-medium text-slate-200 transition hover:border-indigo-500 hover:text-white disabled:opacity-50"
             >
@@ -266,7 +349,7 @@ export function ResearchAssistantPage() {
                   <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-6 text-sm text-slate-400">
                     Ask a question about your project&apos;s crawled websites and PDFs. Answers cite
                     retrieved passages inline (for example <span className="font-mono">[1]</span>) and
-                    can continue for up to {maxTurns} turns per conversation.
+                    preserve conversation context across follow-up questions.
                   </div>
                 )}
 
@@ -383,25 +466,6 @@ export function ResearchAssistantPage() {
                 ))}
               </div>
 
-              {conversationExhausted && (
-                <div
-                  role="status"
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-950/40 px-4 py-3 text-xs text-amber-100"
-                >
-                  <span>
-                    Conversation limit reached ({maxTurns} turns maximum). Start a new conversation to
-                    ask more questions.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={resetConversation}
-                    className="rounded-lg bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-amber-400"
-                  >
-                    Start New Conversation
-                  </button>
-                </div>
-              )}
-
               {submitError && (
                 <div
                   role="alert"
@@ -422,14 +486,10 @@ export function ResearchAssistantPage() {
                   id="research-question-input"
                   aria-label="Research Question"
                   rows={3}
-                  disabled={isSubmitting || conversationExhausted}
+                  disabled={isSubmitting}
                   value={question}
                   onChange={(e) => setQuestion(e.target.value)}
-                  placeholder={
-                    conversationExhausted
-                      ? "Turn limit reached. Click Start New Conversation to continue."
-                      : "Ask a question grounded in this project's crawled pages and PDFs..."
-                  }
+                  placeholder="Ask a question grounded in this project's crawled pages, PDFs, or uploaded documents..."
                   className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none disabled:opacity-60"
                 />
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
@@ -444,7 +504,7 @@ export function ResearchAssistantPage() {
                   </label>
                   <button
                     type="submit"
-                    disabled={isSubmitting || conversationExhausted || !question.trim()}
+                    disabled={isSubmitting || !question.trim()}
                     className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {isSubmitting ? "Researching..." : "Ask Research Question"}

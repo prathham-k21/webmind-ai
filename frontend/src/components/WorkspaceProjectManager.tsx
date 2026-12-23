@@ -44,9 +44,19 @@ export function WorkspaceProjectManager({
 
   const deleteWorkspaceMutation = useMutation({
     mutationFn: (id: string) => deleteWorkspace(id),
-    onSuccess: () => {
+    onMutate: async (id: string) => {
+      await queryClient.cancelQueries({ queryKey: ["projects", id] });
+      queryClient.removeQueries({ queryKey: ["projects", id] });
+      if (selectedWorkspaceId === id) {
+        setSelectedWorkspaceId(null);
+      }
+    },
+    onSuccess: (_data, id) => {
       setActionError(null);
-      setSelectedWorkspaceId(null);
+      queryClient.removeQueries({ queryKey: ["projects", id] });
+      if (selectedWorkspaceId === id) {
+        setSelectedWorkspaceId(null);
+      }
       void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
     },
     onError: (err) => {

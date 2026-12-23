@@ -76,6 +76,9 @@ export function CitationInspector({
 
   const pageLabel = formatPdfPageLabel(citation.page_number, citation.page_numbers);
   const isPdf = Boolean(pageLabel) || citation.canonical_url.toLowerCase().includes(".pdf");
+  const isHttpSource =
+    citation.canonical_url.startsWith("http://") ||
+    citation.canonical_url.startsWith("https://");
 
   return (
     <aside
@@ -115,14 +118,20 @@ export function CitationInspector({
         <p className="mt-1 text-xs text-indigo-300">Section: {citation.section_heading}</p>
       )}
 
-      <a
-        href={citation.canonical_url}
-        target="_blank"
-        rel="noreferrer"
-        className="mt-1.5 block break-all text-xs text-sky-400 underline decoration-sky-400/40 hover:text-sky-300"
-      >
-        {citation.canonical_url}
-      </a>
+      {isHttpSource ? (
+        <a
+          href={citation.canonical_url}
+          target="_blank"
+          rel="noreferrer"
+          className="mt-1.5 block break-all text-xs text-sky-400 underline decoration-sky-400/40 hover:text-sky-300"
+        >
+          {citation.canonical_url}
+        </a>
+      ) : (
+        <p className="mt-1.5 break-all text-xs text-slate-400">
+          Local PDF upload ({citation.canonical_url})
+        </p>
+      )}
 
       <blockquote className="mt-4 rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 text-sm leading-relaxed text-slate-200">
         {citation.excerpt}
@@ -146,14 +155,16 @@ export function CitationInspector({
         >
           Inspect Document in Sources
         </button>
-        <a
-          href={citation.canonical_url}
-          target="_blank"
-          rel="noreferrer"
-          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white"
-        >
-          Open Original Source
-        </a>
+        {isHttpSource && (
+          <a
+            href={citation.canonical_url}
+            target="_blank"
+            rel="noreferrer"
+            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white"
+          >
+            Open Original Source
+          </a>
+        )}
       </div>
     </aside>
   );

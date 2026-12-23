@@ -128,8 +128,6 @@ describe("WebMind AI 2.0 M5 Research Interface & Report Export", () => {
       selectedDocumentId: null,
       conversationId: null,
       conversationTurnCount: 0,
-      maxTurns: 4,
-      conversationExhausted: false,
       turns: [],
       selectedCitation: null,
     });
@@ -144,8 +142,9 @@ describe("WebMind AI 2.0 M5 Research Interface & Report Export", () => {
   it("distinguishes HTML and PDF documents with page count and crawl statuses on Sources page", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
         if (url.endsWith("/api/v1/health")) {
           return new Response(
             JSON.stringify({ status: "ok", service: "api", version: "2.0", environment: "test", database: "connected" }),
@@ -157,6 +156,31 @@ describe("WebMind AI 2.0 M5 Research Interface & Report Export", () => {
         }
         if (url.includes("/api/v1/projects")) {
           return new Response(JSON.stringify(PROJECT_LIST), { status: 200 });
+        }
+        if (url.endsWith("/api/v1/sources/upload-pdf") && method === "POST") {
+          return new Response(
+            JSON.stringify({
+              id: "doc-uploaded",
+              data_source_id: "src-upload",
+              project_id: "proj-1",
+              workspace_id: "ws-1",
+              canonical_url: "upload://local/research-paper.pdf",
+              url_hash: "u1",
+              title: "Local Research Paper",
+              content_hash: "cu1",
+              active_version_id: "ver-upload",
+              status: "indexed",
+              last_crawled_at: "2026-12-23T00:00:00Z",
+              error_message: null,
+              active_content_type: "application/pdf",
+              active_page_count: 25,
+              active_extraction_status: "extracted",
+              active_truncated_pages: true,
+              created_at: "2026-12-23T00:00:00Z",
+              updated_at: "2026-12-23T00:00:00Z",
+            }),
+            { status: 201 },
+          );
         }
         if (url.includes("/api/v1/sources")) {
           return new Response(JSON.stringify(SOURCE_LIST), { status: 200 });
@@ -242,9 +266,16 @@ describe("WebMind AI 2.0 M5 Research Interface & Report Export", () => {
     fireEvent.click(screen.getByText("Hybrid Retrieval Whitepaper"));
     expect(await screen.findByText(/v1 · application\/pdf · 12 pages/i)).toBeInTheDocument();
     expect(await screen.findByText("Page 2")).toBeInTheDocument();
+
+    // Explicit local PDF upload works cleanly through Sources panel
+    const fileInput = screen.getByLabelText("Upload Local PDF") as HTMLInputElement;
+    const pdfFile = new File(["%PDF-1.4 sample"], "research-paper.pdf", { type: "application/pdf" });
+    fireEvent.change(fileInput, { target: { files: [pdfFile] } });
+    fireEvent.click(screen.getByRole("button", { name: "Upload PDF" }));
+    expect(await screen.findByText(/Indexed local PDF/i)).toBeInTheDocument();
   });
 
-  it("streams grounded answers, inspects PDF citations, shows insufficient evidence, and enforces 4-turn limits", async () => {
+  it("streams grounded answers, inspects PDF citations, handles insufficient evidence, and continues past 4 turns", async () => {
     let askCallCount = 0;
 
     vi.stubGlobal(
@@ -268,6 +299,9 @@ describe("WebMind AI 2.0 M5 Research Interface & Report Export", () => {
         if (url.includes("/api/v1/sources")) {
           return new Response(JSON.stringify(SOURCE_LIST), { status: 200 });
         }
+        if (url.includes("/api/v1/ask/conversations/latest")) {
+          return new Response("null", { status: 200 });
+        }
 
         if (url.endsWith("/api/v1/ask/stream") && method === "POST") {
           askCallCount += 1;
@@ -275,7 +309,7 @@ describe("WebMind AI 2.0 M5 Research Interface & Report Export", () => {
             const sse = makeSseStream([
               {
                 event: "start",
-                data: { conversation_id: "conv-1", turn_number: 1, max_turns: 4 },
+                data: { conversation_id: "conv-1", turn_number: 1 },
               },
               {
                 event: "chunk",
@@ -340,7 +374,7 @@ describe("WebMind AI 2.0 M5 Research Interface & Report Export", () => {
                   },
                   conversation_id: "conv-1",
                   turn_number: 1,
-                  remaining_turns: 3,
+                  remaining_turns: null,
                   retrieval_metadata: {
                     dense_candidate_count: 5,
                     sparse_candidate_count: 4,
@@ -370,11 +404,11 @@ describe("WebMind AI 2.0 M5 Research Interface & Report Export", () => {
             });
           }
 
-          // Second turn hits final 4th turn and returns insufficient evidence
-          const sseTurn4 = makeSseStream([
+          // Later turn continues seamlessly past 4 turns (Turn 5) & returns insufficient evidence
+          const sseTurn5 = makeSseStream([
             {
               event: "start",
-              data: { conversation_id: "conv-1", turn_number: 4, max_turns: 4 },
+              data: { conversation_id: "conv-1", turn_number: 5 },
             },
             {
               event: "final",
@@ -393,8 +427,8 @@ describe("WebMind AI 2.0 M5 Research Interface & Report Export", () => {
                   has_invalid_citations: false,
                 },
                 conversation_id: "conv-1",
-                turn_number: 4,
-                remaining_turns: 0,
+                turn_number: 5,
+                remaining_turns: null,
                 retrieval_metadata: {
                   dense_candidate_count: 0,
                   sparse_candidate_count: 0,
@@ -411,7 +445,7 @@ describe("WebMind AI 2.0 M5 Research Interface & Report Export", () => {
               },
             },
           ]);
-          return new Response(sseTurn4, {
+          return new Response(sseTurn5, {
             status: 200,
             headers: { "Content-Type": "text/event-stream" },
           });
@@ -442,19 +476,20 @@ describe("WebMind AI 2.0 M5 Research Interface & Report Export", () => {
       screen.getByText("Median latency stays 65ms on CPU under RRF k=60."),
     ).toBeInTheDocument();
 
-    // Submit follow-up reaching turn 4 limit & insufficient evidence
+    // Submit follow-up continuing past turn 4 without arbitrary lock, showing insufficient evidence
     fireEvent.change(screen.getByLabelText("Research Question"), {
       target: { value: "Anything unindexed?" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Ask Research Question" }));
 
     expect(await screen.findByText(/Insufficient Evidence:/i)).toBeInTheDocument();
-    expect(await screen.findByText(/Conversation limit reached/i)).toBeInTheDocument();
-
-    // Clicking Start New Conversation unlocks input
-    fireEvent.click(screen.getByRole("button", { name: "Start New Conversation" }));
+    expect(await screen.findByText("Active Conversation · Turn 5")).toBeInTheDocument();
     expect(screen.queryByText(/Conversation limit reached/i)).not.toBeInTheDocument();
-    expect(screen.getByText("Turn 0 of 4 · 4 remaining")).toBeInTheDocument();
+    expect(screen.getByLabelText("Research Question")).not.toBeDisabled();
+
+    // Clicking New Conversation clears turns cleanly
+    fireEvent.click(screen.getByRole("button", { name: "New Conversation" }));
+    expect(screen.getByText("New Conversation", { selector: "span" })).toBeInTheDocument();
   });
 
   it("generates a structured research report and downloads its PDF", async () => {

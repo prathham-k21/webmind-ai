@@ -57,6 +57,7 @@ def _serialize_documents_with_active_metadata(
                     "active_extraction_status": (
                         str(raw_ext_status) if raw_ext_status is not None else None
                     ),
+                    "active_truncated_pages": bool(meta.get("truncated_pages")),
                 }
             )
         items.append(item)

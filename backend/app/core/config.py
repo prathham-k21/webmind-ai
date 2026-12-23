@@ -97,9 +97,10 @@ class Settings(BaseSettings):
     RAG_MIN_TOP_RRF_SCORE: float | None = Field(default=None, ge=0.0, le=10.0)
     RAG_INSUFFICIENT_EVIDENCE_ENABLED: bool = True
 
-    # M4.5 Follow-up conversation limits
-    ASK_MAX_USER_TURNS: int = Field(default=4, ge=1, le=10)
+    # M4.5 / Post-M6 Follow-up conversation context & request limits
+    RAG_MAX_HISTORY_TURNS: int = Field(default=6, ge=1, le=20)
     RAG_MAX_HISTORY_CHARS: int = Field(default=1600, ge=200, le=8000)
+    ASK_RATE_LIMIT_PER_MINUTE: int = Field(default=60, ge=1, le=600)
 
     # Redis & Celery background worker configuration
     REDIS_URL: str = "redis://localhost:6379/0"

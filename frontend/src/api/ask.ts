@@ -7,6 +7,7 @@ import type {
   AskStreamErrorEvent,
   AskStreamFinalEvent,
   AskStreamStartEvent,
+  ConversationDetail,
 } from "../types/research";
 import { ApiClientError, apiRequest } from "./client";
 
@@ -15,6 +16,25 @@ export function askQuestion(payload: AskRequest): Promise<AskResponse> {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function getLatestConversation(
+  workspaceId: string,
+  projectId: string,
+): Promise<ConversationDetail | null> {
+  const qs = new URLSearchParams({ workspace_id: workspaceId, project_id: projectId });
+  return apiRequest<ConversationDetail | null>(`/api/v1/ask/conversations/latest?${qs.toString()}`);
+}
+
+export function getConversation(
+  conversationId: string,
+  workspaceId: string,
+  projectId: string,
+): Promise<ConversationDetail> {
+  const qs = new URLSearchParams({ workspace_id: workspaceId, project_id: projectId });
+  return apiRequest<ConversationDetail>(
+    `/api/v1/ask/conversations/${encodeURIComponent(conversationId)}?${qs.toString()}`,
+  );
 }
 
 export interface AskStreamHandlers {

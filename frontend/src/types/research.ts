@@ -65,15 +65,33 @@ export interface AskResponse {
   citation_validation: CitationValidation;
   conversation_id: string;
   turn_number: number;
-  remaining_turns: number;
+  remaining_turns?: number | null;
   retrieval_metadata: RetrievalMetadata;
   llm_metadata: LLMMetadata | null;
+}
+
+export interface ConversationMessage {
+  id: string;
+  turn_number: number;
+  role: "user" | "assistant";
+  content: string;
+  insufficient_evidence: boolean;
+  created_at: string;
+}
+
+export interface ConversationDetail {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  user_turn_count: number;
+  messages: ConversationMessage[];
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AskStreamStartEvent {
   conversation_id: string;
   turn_number: number;
-  max_turns: number;
 }
 
 export interface AskStreamChunkEvent {
