@@ -46,5 +46,8 @@ class DocumentRead(BaseModel):
     status: str
     last_crawled_at: datetime | None
     error_message: str | None
+    active_content_type: str | None = None
+    active_page_count: int | None = None
+    active_extraction_status: str | None = None
     created_at: datetime
     updated_at: datetime

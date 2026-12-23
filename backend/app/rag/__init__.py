@@ -15,6 +15,7 @@ from app.rag.service import (
     RAGStreamEvent,
     build_grounded_context,
     build_grounded_prompt,
+    sanitize_rag_output,
 )
 
 __all__ = [
@@ -29,5 +30,6 @@ __all__ = [
     "build_citations_from_passages",
     "build_grounded_context",
     "build_grounded_prompt",
+    "sanitize_rag_output",
     "validate_citations",
 ]

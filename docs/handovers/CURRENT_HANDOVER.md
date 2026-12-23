@@ -1,23 +1,18 @@
 # Current Handover
 
-**Completed Milestones:** M1 (`VERIFIED`), M2 (`VERIFIED`), M2 DB Audit (`COMPLETED`), M3 (`VERIFIED`), M4.1 (`VERIFIED`), M4.2 (`VERIFIED`), M4.3 (`VERIFIED` opt-in, `RERANKER_ENABLED=false`), M4.4 (`VERIFIED`), M4.5 (`VERIFIED`), **M4.6 — PDF Discovery, Bounded SSRF-Safe Download & Text Extraction (`VERIFIED`)**  
+**Completed / Verified Milestones:** M1 (`VERIFIED`), M2 (`VERIFIED`), M2 DB Audit (`COMPLETED`), M3 (`VERIFIED`), M4.1 (`VERIFIED`), M4.2 (`VERIFIED`), M4.3 (`VERIFIED`, `RERANKER_ENABLED=false`), M4.4 (`VERIFIED`), M4.5 (`VERIFIED`), M4.6 (`VERIFIED`), M5 (`VERIFIED`), **M6 — Deployment Verification, E2E Testing & Portfolio Readiness (`VERIFIED`)**  
 **Active Strategy:** Lean Product-First Development (`Discover -> Understand -> Deliver`)  
-**Repository:** `https://github.com/prathham-k21/webmind-ai.git` (`main`, M4.1–M4.6 committed onto `main`)
+**Repository:** `https://github.com/prathham-k21/webmind-ai.git` (`main`, latest pushed commit `5a182f2`, M5 + M6 deployment/test/documentation updates ready in working tree for review and commit)
 
-## 1. Completed Work (2026-12-23 — M4.6 PDF Ingestion Integration)
+## 1. Current Verified State (2026-12-23 — M6 VERIFIED)
 
-- **Configuration & Pure-Python PDF Dependency (`backend/requirements.txt`, `backend/app/core/config.py`, `.env.example`):**
-  - Added `pypdf>=5.0.0,<7.0.0` and validated `PDF_DOWNLOAD_ENABLED`, `PDF_MAX_DOWNLOAD_BYTES` (`20971520`), `PDF_DOWNLOAD_TIMEOUT_SECONDS` (`30.0`), `PDF_MAX_PAGES` (`200`), `PDF_MAX_EXTRACTED_CHARS` (`2000000`), and `PDF_MAX_PER_CRAWL` (`20`).
-- **SSRF-Safe Bounded PDF Fetch, Extraction & Crawl Integration (`backend/app/ingestion/pdf_extractor.py`, `crawler_policy.py`, `scraper.py`, `crawler.py`, `parser.py`, `chunker.py`, `services/ingestion_service.py`, `workers/crawl_tasks.py`):**
-  - Enabled `application/pdf` / `application/x-pdf` (plus `.pdf` path hints) through existing URL normalization, SSRF/redirect checks, robots/depth/page caps, streaming byte caps, `%PDF-` signature validation, HTML-disguised-as-PDF rejection (`pdf_disguised_html`), encrypted/corrupted/scanned-PDF refusal (`pdf_scanned_no_text`), Playwright bypass for binary PDFs, page-numbered `ParsedSection.page_number` chunking (`DocumentChunk.chunk_metadata`), MinIO `.pdf` archival, unchanged deduplication, v2 versioning, and outbox/Qdrant/MinIO deletion cleanup with **zero database migration needed** (`0005_m4_conversations (head)`).
-- **PDF Citation Page Metadata (`backend/app/rag/citations.py`, `rag/service.py`, `schemas/ask.py`, `api/routes/ask.py`):**
-  - Added optional `page_number` / `page_numbers` fields to `CitationItem` and `CitationResponse` (populated from `chunk_metadata` for PDF chunks, `None` / `[]` for HTML chunks) and optional `page="..."` attribute in `<evidence>` prompt blocks.
-- **Verification (`backend/tests/test_pdf_ingestion.py`):**
-  - **Docker Live Suite (`webmind_test` Postgres + Qdrant + MiniLM + Cross-Encoder):** **101 passed, 0 failed, 1 skipped** (`44.18s`).
-  - **Host SQLite Suite:** **96 passed, 0 failed, 6 skipped** (`37.65s`).
-  - **Alembic & Regressions:** `0005_m4_conversations (head)`, frontend `tsc --noEmit`, Vitest (`2/2`, `293ms`), `vite build` (`894ms`), and v1 `py_compile` all passed.
+- **Clean Docker Rebuild & Native Packaging:** Updated `backend/Dockerfile` to install CPU-only PyTorch (`torch 2.16.0+cpu` from `https://download.pytorch.org/whl/cpu`) with BuildKit pip cache before `requirements.txt`. `docker compose up --build -d backend worker frontend` rebuilt cleanly (`exit 0`, `4m10s`) with native `pypdf 6.21.4` and `reportlab 5.2.0` inside both `webmind-backend` and `webmind-worker`, preserving all 5 `webmind-ai_*` persistent volumes.
+- **Live Stack & Ollama Verification:** `alembic current` & `alembic heads` at `0006_m5_research_reports (head)`; Redis `PONG`; Celery `celery@92f630c8de74` online; Qdrant `webmind_chunks` (`dim=384`) and MinIO `webmind-raw-snapshots` healthy; host `ollama serve` (`0.40.13`) reachable from Docker via `http://host.docker.internal:11434` (`llama3.2:latest`, live `/api/v1/system/llm-health` `ok`).
+- **Live Browser-to-Container-to-Ollama E2E (`m6_browser_e2e.py` on `http://localhost:5173`):** Executed complete walkthrough with **0 console errors, 0 JS page errors, 0 >=400 HTTP errors**: Registration (`API OK (connected)`), Workspace & Project creation, controlled Domain Crawl (`HTML` + 2-page `whitepaper.pdf`, `Discovered: 3 · Processed: 3 · Failed: 0 · Progress: 100%`, `v1 · application/pdf · 2 pages`), Research Assistant SSE streaming Q&A (`Citations Validated`, clickable `[1] WebMind M6 Benchmark Whitepaper · Page 1`, Citation Inspector, 4-turn limit + `Insufficient Evidence` notice + reset), and 8-section structured report + 2-page downloadable `webmind-report.pdf` (`7561` bytes, `%PDF-`).
+- **Security Restoration & Restart Persistence:** Restored `CRAWL_ALLOW_PRIVATE_NETWORKS=false` on both `backend` and `worker`, confirmed live `422` SSRF blocks for `http://127.0.0.1:8000/` and `http://169.254.169.254/latest/meta-data`, restarted `backend worker frontend`, and verified persistence across restart.
+- **Final Regressions & Task 1 RAG Reliability Stabilization:** Fixed trailing-slash HTTP redirect loop in `crawler_policy.py` (`to_fetch_url`), `scraper.py`, and `browser.py`; fixed Task 1 RAG prompt XML leakage (`QUESTION:`/`SOURCES:`/`Source k (...)` delimiters, `_StreamingPromptSanitizer`, `sanitize_rag_output()`) and follow-up topic-switch poisoning (`_question_depends_on_history`); fixed frontend Vitest test-isolation flake (`m5_research.test.tsx`); rebuilt `backend`/`worker` cleanly; passed **107/107** live Docker tests (PostgreSQL + Qdrant + MiniLM + Cross-Encoder + live Ollama `llama3.2:latest`), passed **15 passed, 1 skipped** targeted host tests with live Ollama, passed live browser RAG reproduction (`0` XML leaks across 6 turns, clean Turn 3 Transformer switch, clean `"How does that work?"` follow-up), frontend `tsc`/`vitest` (`5/5`)/`vite build`, and legacy v1 `py_compile`.
 
-## 2. Exact Next Task (Awaiting Explicit Authorization)
+## 2. Recommended Next Step
 
-1. Rebuild `backend` and `worker` Docker Compose images before live worker/API runs so `pypdf>=5.0.0,<7.0.0` installs into the containers and Alembic upgrades `webmind` through `0005_m4_conversations`.
-2. Wait for explicit authorization before beginning **M5 — React Research Interface & Structured Report Export**.
+1. Review the uncommitted M5 + M6 changes (`git status`, `git diff`), commit and push to `origin/main` (`https://github.com/prathham-k21/webmind-ai.git`) when approved.
+2. Optionally keep or stop local background `ollama serve` / Compose stack (`docker compose stop` without `-v` preserves all volumes).

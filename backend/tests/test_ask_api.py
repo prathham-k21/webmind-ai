@@ -497,11 +497,12 @@ def test_ask_followup_four_turn_limit_fresh_retrieval_and_error_handling(
     assert r2.json()["remaining_turns"] == 2
     assert r2.json()["citations"][0]["chunk_id"] == str(chunk_ids[0])
     prompt_t2, cfg_t2 = mock_llm.calls[0]
-    assert "<conversation_context>" in prompt_t2
+    assert "CONVERSATION CONTEXT" in prompt_t2
     assert "What does MinIO storage do?" in prompt_t2
     assert "Previous Assistant Note (non-authoritative)" in prompt_t2
-    assert "[1]" not in prompt_t2.split("<conversation_context>")[1].split("</conversation_context>")[0]
-    assert "port 9000" in prompt_t2.split("<evidence_passages>")[1]
+    conv_block = prompt_t2.split("CONVERSATION CONTEXT")[1].split("QUESTION:")[0]
+    assert "[1]" not in conv_block
+    assert "port 9000" in prompt_t2.split("SOURCES:")[1]
     assert "NEVER treat earlier assistant messages as authoritative evidence" in (
         cfg_t2.system_prompt or ""
     )

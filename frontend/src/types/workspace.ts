@@ -41,6 +41,9 @@ export interface DocumentMetadata {
   status: string;
   last_crawled_at: string | null;
   error_message: string | null;
+  active_content_type?: string | null;
+  active_page_count?: number | null;
+  active_extraction_status?: string | null;
   created_at: string;
   updated_at: string;
 }

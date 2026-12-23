@@ -1,5 +1,39 @@
 # Handover History
 
+## Session 15 — HTTP Redirect Fix & Task 1 RAG Reliability Stabilization (2026-12-23)
+- **Baseline Commit:** `5a182f2` (`main`).
+- **Summary:**
+  - Fixed trailing-slash HTTP self-redirect loops in `crawler_policy.py` (`to_fetch_url`), `scraper.py`, and `browser.py` (`test_redirect_adding_trailing_slash_succeeds` + live `postgresql.org` crawl `pages=6, errors={}` verified).
+  - Resolved Task 1 RAG reliability defects in `backend/app/rag/service.py` and `backend/app/services/report_service.py`: redesigned grounded prompts away from XML tags (`QUESTION:`, `SOURCES:`, `Source k (...)`, `INSTRUCTIONS:`), added non-streamed (`sanitize_rag_output`) and streamed (`_StreamingPromptSanitizer`) leakage filtering preserving technical syntax/URLs/citations, and added multi-signal follow-up context-dependency detection (`_question_depends_on_history`) so explicit topic switches retrieve independently.
+  - Verified **107 passed, 0 failed, 0 skipped** inside Docker (`51.96s`, live PostgreSQL + Qdrant + MiniLM + Cross-Encoder + Ollama `llama3.2:latest`), **15 passed, 1 skipped** targeted host suite with live Ollama (`11.70s`), and live Chromium browser reproduction on `http://localhost:5173/assistant` (`0` XML leaks across 6 streamed turns, clean Turn 3 Transformer topic switch, clean `"How does that work?"` follow-up).
+  - **Commit:** Preparing M5 + M6 + Task 1 commit & push to `origin/main`.
+
+## Session 14 — M6 Completion: Rebuild, Live Ollama E2E, Test Isolation Fix & Portfolio Readiness (2026-12-23)
+- **Baseline Commit:** `5a182f2` (`main`, uncommitted M5 + M6 updates in working tree; zero Git commits/pushes executed).
+- **Summary:**
+  - Updated `backend/Dockerfile` to pre-install CPU-only `torch` (`2.16.0+cpu` from `https://download.pytorch.org/whl/cpu`) and completed `docker compose up --build -d backend worker frontend` (`4m10s`, zero volume deletion), verifying native `pypdf 6.21.4` and `reportlab 5.2.0` inside both `backend` and `worker` plus `0006_m5_research_reports (head)`.
+  - Verified host `ollama serve` (`0.40.13`, `llama3.2:latest`) connectivity from `webmind-backend` via `http://host.docker.internal:11434` (`/api/v1/system/llm-health` `ok`).
+  - Executed complete headless Playwright Chromium E2E test (`m6_browser_e2e.py`) on `http://localhost:5173`: user registration -> workspace/project -> controlled HTML + 2-page PDF domain crawl (`Discovered: 3 · Processed: 3 · Failed: 0`) -> SSE Q&A with `[1] WebMind M6 Benchmark Whitepaper · Page 1` Citation Inspector, 4-turn limit + `Insufficient Evidence` + reset -> structured report generation -> downloadable 2-page `webmind-report.pdf` (`7561` B), with `0` console/JS/HTTP errors.
+  - Restored `CRAWL_ALLOW_PRIVATE_NETWORKS=false` on both `backend` and `worker`, verified `422` SSRF rejections for `127.0.0.1` and `169.254.169.254`, and verified post-restart data persistence after `docker compose restart backend worker frontend`.
+  - Fixed Vitest test-isolation bleed in `frontend/src/test/m5_research.test.tsx` (`cleanup()` + `vi.unstubAllGlobals()`), passed **104/104** live Docker tests (including live Ollama), **97 passed, 7 skipped** host tests, `tsc --noEmit`, Vitest **5/5**, `vite build`, legacy v1 `py_compile`, and finalized portfolio `README.md`.
+  - **Final Status:** **`M5 VERIFIED` | `M6 VERIFIED`** (ready for user review, commit, and push).
+
+## Session 13 — M6 Phase 1 Audit & Phase 2 Rebuild Pause (2026-12-23)
+- **Baseline Commit:** `5a182f2` (`main`, uncommitted M5 + M6 `backend/Dockerfile` & docs saved cleanly in working tree).
+- **Summary:**
+  - Verified M6 Phase 1: `ollama list` (`llama3.2:latest`), `docker compose config -q` (`0`), `.env` keys, and 5 persistent Docker volumes.
+  - Started M6 Phase 2 (`docker compose up --build -d backend worker frontend`): rebuilt `webmind-ai-frontend:latest` (`1949776fc1aa`), diagnosed initial `pip` `ReadTimeoutError` at `playwright-1.66.1`, added `--mount=type=cache,target=/root/.cache/pip --default-timeout=180 --retries 10` to `backend/Dockerfile`, and paused cleanly during `torch-2.16.0` (`547.2 MB`) + CUDA wheel download on slow PyPI bandwidth.
+  - Executed `docker compose stop` preserving all 5 volumes cleanly (`postgres_data`, `qdrant_data`, `redis_data`, `minio_data`, `hf_cache`).
+  - **Final M6 Status:** **`IN PROGRESS (PAUSED AT PHASE 2)`** (M5 remains `PARTIALLY VERIFIED`).
+
+## Session 12 — M5 React Research Interface & Structured Report Export (2026-12-23)
+- **Baseline Commit:** `5a182f2` (`main`, uncommitted M5 changes).
+- **Summary:**
+  - Implemented `ResearchReport` ORM + migration `0006_m5_research_reports`, grounded 10-section report synthesizer (`report_service.py`), ReportLab PDF binary exporter (`report_pdf.py`), `/api/v1/reports` & `/pdf` routes, and active HTML/PDF metadata fields on `GET /api/v1/documents`.
+  - Built 6-section React research UI (`Dashboard`, `Workspaces`, `Research Projects`, `Sources`, `Research Assistant`, `Reports`) reusing existing auth/TanStack Query patterns, SSE streaming with provisional vs validated citation state separation, clickable inline `[k]` citations & PDF page inspector, 4-turn limit UX, and authenticated PDF download.
+  - Verified **103 passed, 1 skipped** inside Docker live PostgreSQL (`0006`) + Qdrant + MiniLM + Cross-Encoder + ReportLab (`72.14s`), **97 passed, 7 skipped** on host SQLite (`40.35s`), `alembic heads` (`0006_m5_research_reports`), frontend `tsc --noEmit`, Vitest (**5 passed** mocked UI tests across `app.test.tsx` & `m5_research.test.tsx`), `vite build` (`1.15s`), and legacy v1 `py_compile`. Live browser + rebuilt-container + running Ollama E2E left for M6 (`ollama` unreachable and pre-M4 container images not rebuilt yet).
+  - **Final M5 Status:** **`PARTIALLY VERIFIED`** (awaiting authorization for rebuild/E2E & M6).
+
 ## Session 11 — M4.6 PDF Discovery, Bounded SSRF-Safe Download & Text Extraction (2026-12-23)
 - **Baseline Commit:** `f556781` (`main`, uncommitted M4.1–M4.6 changes).
 - **Summary:**

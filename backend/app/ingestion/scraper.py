@@ -15,6 +15,7 @@ from app.ingestion.crawler_policy import (
     is_allowed_content_type,
     is_pdf_content_type,
     is_pdf_url_hint,
+    to_fetch_url,
     validate_safe_url,
 )
 from app.ingestion.pdf_extractor import validate_pdf_signature
@@ -61,8 +62,9 @@ class StaticPageFetcher:
 
     def fetch(self, raw_url: str) -> FetchedPage:
         """Fetch a URL safely with manual redirect validation and byte-size cap."""
-        current_url, _, _ = validate_safe_url(
-            raw_url,
+        current_url = to_fetch_url(raw_url)
+        validate_safe_url(
+            current_url,
             allow_private_networks=self.policy.allow_private_networks,
             resolver=self.resolver,
         )
@@ -113,12 +115,13 @@ class StaticPageFetcher:
                             f"Exceeded maximum redirects ({self.policy.max_redirects}).",
                             code="too_many_redirects",
                         )
-                    next_target = urljoin(current_url, location_header)
-                    current_url, _, _ = validate_safe_url(
+                    next_target = to_fetch_url(urljoin(current_url, location_header))
+                    validate_safe_url(
                         next_target,
                         allow_private_networks=self.policy.allow_private_networks,
                         resolver=self.resolver,
                     )
+                    current_url = next_target
                     continue
 
                 if response.status_code >= 400:

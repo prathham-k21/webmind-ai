@@ -25,6 +25,44 @@ from app.schemas.knowledge import DocumentRead
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 
+def _serialize_documents_with_active_metadata(
+    db: Session, rows: list[Document]
+) -> list[DocumentRead]:
+    """Attach active DocumentVersion content_type and PDF page_count without N+1 queries."""
+    active_ids = [row.active_version_id for row in rows if row.active_version_id is not None]
+    versions_by_id: dict[uuid.UUID, DocumentVersion] = {}
+    if active_ids:
+        versions = db.scalars(
+            select(DocumentVersion).where(DocumentVersion.id.in_(active_ids))
+        ).all()
+        versions_by_id = {ver.id: ver for ver in versions}
+
+    items: list[DocumentRead] = []
+    for row in rows:
+        item = DocumentRead.model_validate(row)
+        ver = versions_by_id.get(row.active_version_id) if row.active_version_id else None
+        if ver is not None:
+            meta = ver.extraction_metadata if isinstance(ver.extraction_metadata, dict) else {}
+            raw_pages = meta.get("page_count")
+            page_count = (
+                raw_pages
+                if isinstance(raw_pages, int) and not isinstance(raw_pages, bool) and raw_pages > 0
+                else None
+            )
+            raw_ext_status = meta.get("extraction_status")
+            item = item.model_copy(
+                update={
+                    "active_content_type": ver.content_type,
+                    "active_page_count": page_count,
+                    "active_extraction_status": (
+                        str(raw_ext_status) if raw_ext_status is not None else None
+                    ),
+                }
+            )
+        items.append(item)
+    return items
+
+
 @router.get("", response_model=list[DocumentRead], summary="List accessible document metadata")
 def list_documents(
     source_id: uuid.UUID | None = Query(default=None),
@@ -55,7 +93,7 @@ def list_documents(
     rows = db.scalars(
         stmt.order_by(Document.created_at.desc()).offset(offset).limit(limit)
     ).all()
-    return [DocumentRead.model_validate(row) for row in rows]
+    return _serialize_documents_with_active_metadata(db, list(rows))
 
 
 @router.get("/{document_id}", response_model=DocumentRead, summary="Get document metadata by ID")
@@ -68,7 +106,7 @@ def get_document(
     document, _, _, _ = get_document_with_member(
         document_id=document_id, db=db, user=current_user
     )
-    return DocumentRead.model_validate(document)
+    return _serialize_documents_with_active_metadata(db, [document])[0]
 
 
 @router.get(

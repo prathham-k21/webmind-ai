@@ -349,7 +349,9 @@ def test_grounded_rag_answer_maps_citations_budgets_context_and_preserves_diagno
             assert len(llm.calls) == 1
             prompt, cfg = llm.calls[0]
             assert "How does WebMind serve dense vector retrieval?" in prompt
-            assert '<evidence id="1"' in prompt
+            assert "Source 1 (Title:" in prompt
+            assert "QUESTION:" in prompt
+            assert "<evidence" not in prompt
             assert passage.text in prompt
             assert cfg is not None and cfg.system_prompt is not None
             assert "untrusted data" in cfg.system_prompt.lower()
@@ -647,9 +649,10 @@ def test_grounded_rag_security_isolation_stale_and_prompt_injection(migrated_db_
             prompt_sent, _ = llm.calls[0]
             assert "STALE_V1_CANARY_TOKEN" not in prompt_sent
             assert "WORKSPACE_B_SECRET_CANARY" not in prompt_sent
-            # Unescaped closing tags from untrusted text must not break wrapper structure
-            assert prompt_sent.count("</evidence>") == 1
+            # Unescaped closing/structural tags from untrusted text must remain neutralized
+            assert "</evidence>" not in prompt_sent
             assert "&lt;/evidence&gt;" in prompt_sent
+            assert "&lt;evidence>" in prompt_sent
 
             # Prompt-injection fabricated [99] caught and stripped; real mapping [1] points to c2
             assert res.citations[0].chunk_id == c2.id
@@ -762,5 +765,233 @@ def test_live_ollama_grounded_rag_smoke(migrated_db_url: str):
             assert "ollama" in res.answer.lower()
             assert res.citation_validation.valid_citation_ids == (1,)
             assert res.llm_metadata is not None
+    finally:
+        engine.dispose()
+
+
+def test_rag_xml_leakage_sanitization_normal_and_stream_preserves_technical_syntax(
+    migrated_db_url: str,
+):
+    from app.rag.service import sanitize_rag_output
+
+    # Technical angle brackets, generics, HTML code examples, URLs, and citations must survive
+    tech_text = (
+        "Use List<String> and Vec<T> when x < 5 and y > 2 [1]. "
+        "See https://docs.example.com/guide?a=1&b=2 and render <div>ok</div> [2]."
+    )
+    assert sanitize_rag_output(tech_text) == tech_text
+
+    engine = build_engine(migrated_db_url)
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+    try:
+        with SessionLocal() as db:
+            ws, proj, _, _, _, _, passage = _seed_single_workspace_passage(
+                db,
+                text_val="Use List<String> and Vec<T> when x < 5 at https://docs.example.com/guide?a=1&b=2.",
+            )
+            leaked_full = (
+                "<research_question>\nWhat syntax?\n</research_question>\n\n"
+                '<evidence id="1" title="Guide" url="https://docs.example.com/guide" chunk_index="0">\n'
+                "Prompt copy\n"
+                "</evidence>\n\n"
+                "Use List<String> and Vec<T> when x < 5 at "
+                "https://docs.example.com/guide?a=1&b=2 [1]. Fake [99]."
+            )
+
+            # 1. Normal generation strips leaked structural wrappers while keeping citations & tech syntax
+            llm = _RecordingLLMProvider(response_text=leaked_full)
+            rag = GroundedRAGService(
+                hybrid_retriever=_build_stub_hybrid([passage]),
+                llm_provider=llm,
+            )
+            res = rag.answer(
+                db=db,
+                question="What syntax?",
+                scope=RetrievalScope.build(workspace_id=ws.id, project_id=proj.id),
+            )
+            assert "<research_question>" not in res.answer
+            assert "<evidence" not in res.answer
+            assert "Prompt copy" not in res.answer
+            assert "List<String>" in res.answer
+            assert "Vec<T>" in res.answer
+            assert "x < 5" in res.answer
+            assert "https://docs.example.com/guide?a=1&b=2" in res.answer
+            assert "[1]" in res.answer
+            assert "[99]" not in res.answer
+            assert res.citation_validation.valid_citation_ids == (1,)
+
+            # 2. Streamed generation suppresses split XML leakage across chunks and matches final output
+            chunked_leak = [
+                "<resea",
+                "rch_question>\nWhat syntax?\n</research_question>\n",
+                '<evidence id="1" url="https://docs.example.com/guide">\nPrompt copy</evid',
+                "ence>\n",
+                "Use List<String> ",
+                "and Vec<T> when x < 5 at https://docs.example.com/guide?a=1&b=2 [1]. Fake [99].",
+            ]
+            stream_llm = _RecordingLLMProvider(stream_chunks=chunked_leak)
+            stream_rag = GroundedRAGService(
+                hybrid_retriever=_build_stub_hybrid([passage]),
+                llm_provider=stream_llm,
+            )
+            events = list(
+                stream_rag.answer_stream(
+                    db=db,
+                    question="What syntax?",
+                    scope=RetrievalScope.build(workspace_id=ws.id, project_id=proj.id),
+                )
+            )
+            chunk_events = [e for e in events if e.event_type == "chunk"]
+            assert chunk_events
+            for ev in chunk_events:
+                assert "<research_question>" not in ev.accumulated_text
+                assert "<evidence" not in ev.accumulated_text
+                assert "Prompt copy" not in ev.accumulated_text
+            final_ev = events[-1]
+            assert final_ev.event_type == "final"
+            assert final_ev.final_result is not None
+            assert final_ev.final_result.answer == res.answer
+
+            # 3. Leakage-only response cleanly falls back to insufficient-evidence refusal
+            empty_after_strip_llm = _RecordingLLMProvider(
+                response_text=(
+                    "<research_question>Apollo 11?</research_question>\n"
+                    '<evidence id="1" url="https://docs.example.com/guide">irrelevant</evidence>'
+                )
+            )
+            empty_rag = GroundedRAGService(
+                hybrid_retriever=_build_stub_hybrid([passage]),
+                llm_provider=empty_after_strip_llm,
+            )
+            refused = empty_rag.answer(
+                db=db,
+                question="Apollo 11?",
+                scope=RetrievalScope.build(workspace_id=ws.id, project_id=proj.id),
+            )
+            assert refused.insufficient_evidence is True
+            assert refused.insufficient_evidence_reason == "model_declined_insufficient_evidence"
+            assert refused.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+    finally:
+        engine.dispose()
+
+
+def test_rag_followup_context_dependency_vs_topic_switch_and_isolation(migrated_db_url: str):
+    from app.rag.service import _build_followup_retrieval_query, _question_depends_on_history
+    from app.retrieval.types import HybridRetrievalResult, HybridRetrievalTrace
+
+    history_pg = [
+        ("user", "What license does PostgreSQL use and what features are highlighted on postgresql.org?"),
+        ("assistant", "PostgreSQL uses a liberal open-source license [1]."),
+    ]
+
+    # Dependent follow-up retains context cleanly
+    assert _question_depends_on_history("How does that work?", history_pg) is True
+    assert _question_depends_on_history("What port does it listen on?", history_pg) is True
+    assert "PostgreSQL" in _build_followup_retrieval_query("How does that work?", history_pg)
+
+    # Explicit topic switch retrieves independently without PostgreSQL contamination
+    transformer_q = "How many parallel attention heads does the base Transformer model use?"
+    apollo_q = "What does this knowledge base say about Apollo 11 Saturn V launch weights?"
+    assert _question_depends_on_history(transformer_q, history_pg) is False
+    assert _question_depends_on_history(apollo_q, history_pg) is False
+    assert _build_followup_retrieval_query(transformer_q, history_pg) == transformer_q
+    assert _build_followup_retrieval_query(apollo_q, history_pg) == apollo_q
+
+    # Verify end-to-end retrieval & workspace isolation across topic switch vs true follow-up
+    recorded_queries: list[str] = []
+
+    class _TopicAwareHybridStub:
+        def __init__(self, passages_by_topic: dict[str, RetrievedPassage]) -> None:
+            self.passages_by_topic = passages_by_topic
+
+        def retrieve_with_trace(self, *, db, query: str, scope: RetrievalScope, top_k: int = 10, use_reranker=None):
+            recorded_queries.append(query)
+            if scope.workspace_id != ws.id:
+                chosen = []
+            elif "postgresql" in query.lower():
+                chosen = [self.passages_by_topic["postgres"]]
+            elif "transformer" in query.lower() or "attention" in query.lower():
+                chosen = [self.passages_by_topic["transformer"]]
+            else:
+                chosen = []
+            trace = HybridRetrievalTrace(
+                dense_candidate_count=len(chosen),
+                sparse_candidate_count=len(chosen),
+                unique_candidate_count=len(chosen),
+                final_candidate_count=len(chosen),
+                dropped_invalid_count=0,
+                dense_latency_ms=1.0,
+                sparse_latency_ms=1.0,
+                fusion_latency_ms=0.5,
+                hydration_latency_ms=0.5,
+                total_latency_ms=3.0,
+            )
+            return HybridRetrievalResult(passages=chosen, trace=trace)
+
+    engine = build_engine(migrated_db_url)
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+    try:
+        with SessionLocal() as db:
+            ws, proj, _, _, _, _, pg_passage = _seed_single_workspace_passage(
+                db,
+                text_val="PostgreSQL is released under the PostgreSQL License.",
+            )
+            tf_passage = RetrievedPassage(
+                chunk_id=uuid.uuid4(),
+                document_id=uuid.uuid4(),
+                document_version_id=uuid.uuid4(),
+                version_number=1,
+                source_id=pg_passage.source_id,
+                project_id=proj.id,
+                workspace_id=ws.id,
+                canonical_url="https://arxiv.org/abs/1706.03762",
+                title="Attention Is All You Need",
+                section_heading="Architecture",
+                chunk_index=0,
+                text="The base Transformer model uses 8 parallel attention heads.",
+                token_count=9,
+                content_hash="tfhash1",
+                score=0.032,
+                dense_score=0.88,
+                bm25_score=9.2,
+                rrf_score=0.032,
+            )
+            hybrid = _TopicAwareHybridStub({"postgres": pg_passage, "transformer": tf_passage})
+            llm = _RecordingLLMProvider(response_text="The base Transformer uses 8 attention heads [1].")
+            rag = GroundedRAGService(hybrid_retriever=hybrid, llm_provider=llm)  # type: ignore[arg-type]
+
+            # 1. Explicit topic switch after PostgreSQL turn must NOT prepend PostgreSQL to retrieval or prompt
+            res_switch = rag.answer(
+                db=db,
+                question=transformer_q,
+                scope=RetrievalScope.build(workspace_id=ws.id, project_id=proj.id),
+                conversation_history=history_pg,
+            )
+            assert recorded_queries[-1] == transformer_q
+            assert res_switch.citations[0].chunk_id == tf_passage.chunk_id
+            assert "CONVERSATION CONTEXT" not in llm.calls[-1][0]
+            assert "What license does PostgreSQL use" not in llm.calls[-1][0]
+
+            # 2. Genuine follow-up ("How does that work?") retains context
+            llm.next_answer = "PostgreSQL licensing works under permissive terms [1]."
+            res_followup = rag.answer(
+                db=db,
+                question="How does that work?",
+                scope=RetrievalScope.build(workspace_id=ws.id, project_id=proj.id),
+                conversation_history=history_pg,
+            )
+            assert "PostgreSQL" in recorded_queries[-1]
+            assert "CONVERSATION CONTEXT" in llm.calls[-1][0]
+            assert res_followup.citations[0].chunk_id == pg_passage.chunk_id
+
+            # 3. Other workspace scope still returns deterministic refusal
+            res_other_ws = rag.answer(
+                db=db,
+                question=transformer_q,
+                scope=RetrievalScope.build(workspace_id=uuid.uuid4()),
+                conversation_history=history_pg,
+            )
+            assert res_other_ws.insufficient_evidence is True
+            assert res_other_ws.insufficient_evidence_reason == "empty_retrieval"
     finally:
         engine.dispose()

@@ -1,13 +1,13 @@
 # WebMind AI 2.0 — Project Status
 
 **Last Updated:** 2026-12-23  
-**Current Milestone:** M4 — Hybrid Retrieval & Grounded RAG (`VERIFIED — M4.6 PDF INGESTION VERIFIED`)  
-**Milestone Status:** M1 `VERIFIED` | M2 `VERIFIED` | M2 DB Audit `COMPLETED` | M3 `VERIFIED` | M4.1 `VERIFIED` | M4.2 `VERIFIED` | M4.3 `VERIFIED` | M4.4 `VERIFIED` | M4.5 `VERIFIED` | M4.6 `VERIFIED` | M5 `PLANNED`
+**Current Milestone:** M6 — Deployment Verification, E2E Testing & Portfolio Readiness (`VERIFIED`; M5 `VERIFIED`)  
+**Milestone Status:** M1 `VERIFIED` | M2 `VERIFIED` | M2 DB Audit `COMPLETED` | M3 `VERIFIED` | M4.1 `VERIFIED` | M4.2 `VERIFIED` | M4.3 `VERIFIED` | M4.4 `VERIFIED` | M4.5 `VERIFIED` | M4.6 `VERIFIED` | M5 `VERIFIED` | M6 `VERIFIED`
 
 ## 1. Repository Audit Summary & Canonical Identity
 
 - **Branch:** `main` (tracking `origin/main` at `https://github.com/prathham-k21/webmind-ai.git`)
-- **Latest Commit:** `f556781` parent (`main`; M4.1–M4.6 committed onto `main`)
+- **Latest Commit:** `5a182f2` (`main`; M5 research interface + M6 CPU PyTorch Dockerfile, frontend Vitest cleanup fix, portfolio `README.md`, and M6 verification docs in working tree, uncommitted)
 - **Existing v1 Codebase:** Intact (`app.py`, `src/`), compiling cleanly (`python -m py_compile` exit `0`).
 
 ## 2. Capability Matrix (Separated by Verification State)
@@ -63,11 +63,15 @@
 - **PDF Citation Page Metadata (`backend/app/rag/citations.py`, `rag/service.py`, `schemas/ask.py`, `api/routes/ask.py`):** Propagated optional `page_number` / `page_numbers` from retrieved PDF chunk metadata into `<evidence>` blocks and `CitationResponse` cleanly while keeping HTML citations (`None` / `[]`) backward compatible.
 - **Verification Evidence (`backend/tests/test_pdf_ingestion.py`):** Verified **101 passed, 1 skipped** inside Docker against live PostgreSQL (`webmind_test`), live Qdrant (`v1.13.4`), real `all-MiniLM-L6-v2`, and real `cross-encoder/ms-marco-MiniLM-L-6-v2` (including live `execute_crawl_job` + `HybridRetriever` PDF page-number retrieval); **96 passed, 6 skipped** on host SQLite (`37.65s`); `alembic heads` (`0005_m4_conversations`); frontend `tsc`/`vitest`/`build`; and legacy v1 `py_compile`.
 
-### Planned (Lean Product Roadmap: M5–M6)
+### Verified in M5 & M6 (`VERIFIED`)
 
-- **M5:** Complete React research interface (URL crawl -> Ask Q&A -> citations -> structured research report -> PDF export).
-- **M6:** End-to-end testing, bug fixing, documentation, and portfolio readiness.
-- M5: Grounded conversational research & streaming via `LLMProvider`.
-- M6: LangGraph multi-source agentic research, contradiction detection, evidence verification.
-- M7: Research reports, exports, Ragas + multi-model local benchmark suite.
-- M8: Security hardening (including non-root Celery/backend user & SSRF egress proxy), OpenTelemetry, CI/CD, v1 retirement readiness.
+- **React Research Application Shell & Navigation (`frontend/src/`):** Implemented `AppShell.tsx`, `App.tsx`, `useResearchContext.ts`, and `researchStore.ts` connecting 6 protected workflows (`Dashboard`, `Workspaces`, `Research Projects`, `Sources`, `Research Assistant`, `Reports`) with synchronized workspace/project selectors and real backend counts.
+- **Sources, Crawls, HTML/PDF Metadata & Document Viewer (`SourcesAndCrawlPanel.tsx`, `documents.py`):** Batch-hydrated `active_content_type`, `active_page_count`, and `active_extraction_status` onto `DocumentRead` without N+1 queries; UI distinguishes `HTML` vs `PDF` + page count badges, shows backend crawl statuses via `StatusBadge.tsx`, and inspects versions and indexed passages/page numbers.
+- **Research Assistant (`ResearchAssistantPage.tsx`, `api/ask.ts`, `CitationText.tsx`, `CitationInspector.tsx`):** Consumes `POST /api/v1/ask/stream` (SSE `start`, `chunk`, `final`, `error`) and `/api/v1/ask`, separates provisional unvalidated stream text from sanitized final answers (`citations_validated`), handles insufficient evidence and 4-turn limit (`409` / `remaining_turns === 0`) with conversation reset, and displays clickable `[1]`/`[2]` citations with PDF page references.
+- **Grounded Report Synthesis & PDF Export (`models/report.py`, `0006_m5_research_reports`, `services/report_service.py`, `services/report_pdf.py`, `routes/reports.py`, `ReportsPage.tsx`):** Synthesizes structured reports reusing `GroundedRAGService` + `HybridRetriever` + `validate_citations()` (`insufficient_evidence` skips LLM), persists `ResearchReport`, and renders formatted ReportLab PDFs (`Page N`, UTC generation date, clickable URLs) downloaded via `GET /api/v1/reports/{id}/pdf`.
+- **Clean Docker Rebuild & Dependency Packaging (`backend/Dockerfile`):** Pre-installs CPU-only PyTorch wheels (`torch==2.16.0+cpu`) before `requirements.txt` inside BuildKit pip cache; rebuilt `backend`, `worker`, and `frontend` containers cleanly (`exit 0`, `4m10s`) with native `pypdf 6.21.4` and `reportlab 5.2.0` inside both `webmind-backend` and `webmind-worker`, preserving all 5 persistent volumes.
+- **Live Ollama Connectivity & Runtime Health:** Verified `ollama serve` (`0.40.13`) on host reachable from `webmind-backend` via `http://host.docker.internal:11434`, `/api/v1/system/llm-health` (`status: ok`, `llama3.2:latest`), `/api/v1/system/ingestion-health` (`ok`, `celery@92f630c8de74`, Qdrant `webmind_chunks`, MinIO `webmind-raw-snapshots`), Redis `PONG`, and `alembic current` (`0006_m5_research_reports (head)`).
+- **Live Browser-to-Container-to-Ollama E2E Walkthrough (`m6_browser_e2e.py` on `http://localhost:5173`):** Registered user (`API OK (connected)`), created Workspace & Project, crawled controlled HTML + 2-page PDF site (`Discovered: 3 · Processed: 3 · Failed: 0 · Progress: 100%`), verified `v1 · application/pdf · 2 pages` & `Page 1` chunks, completed SSE 4-turn Q&A with clickable `[1] WebMind M6 Benchmark Whitepaper · Page 1` Inspector, `Insufficient Evidence` notice on turn 4, turn-limit lock + `Start New Conversation` reset, generated 8-section structured report, and downloaded valid 2-page `webmind-report.pdf` (`7561` bytes) with **0 console errors, 0 JS page errors, and 0 >=400 HTTP responses**.
+- **Security Restoration & Restart Persistence:** Restored `CRAWL_ALLOW_PRIVATE_NETWORKS=false` on both `backend` and `worker`, confirmed live `422` SSRF blocks for `127.0.0.1` and `169.254.169.254`, restarted `backend worker frontend`, and verified persisted workspace/project/3 documents/report/PDF download survived restart.
+- **Post-M6 Stabilization (`Task 1 — RAG Reliability` + Redirect Fix):** Fixed HTTP trailing-slash redirect loops (`to_fetch_url()` in `crawler_policy.py`, `scraper.py`, `browser.py`), redesigned grounded prompts away from `<evidence>`/`<research_question>` XML wrappers (`QUESTION:` / `SOURCES:` / `Source k (...)`), added streamed (`_StreamingPromptSanitizer`) and finalized (`sanitize_rag_output`) prompt-leakage sanitization preserving legitimate technical syntax/citations, and implemented multi-signal follow-up context-dependency detection (`_question_depends_on_history`) so explicit topic switches retrieve independently. Rebuilt `backend`/`worker` cleanly and verified in live browser + Ollama E2E (`0` XML leaks across 6 streamed turns, Turn 3 Transformer topic switch retrieved arXiv cleanly, `"How does that work?"` follow-up retained PostgreSQL context).
+- **Final Regressions:** **107 passed, 0 failed, 0 skipped** inside `webmind-backend` (`TEST_DATABASE_URL=.../webmind_test`, `TEST_QDRANT_URL=http://qdrant:6333`, `RUN_REAL_EMBEDDING_TESTS=1`, `RUN_REAL_RERANKER_TESTS=1`, `RUN_REAL_LLM_TESTS=1`) in `51.96s`; **15 passed, 1 skipped** targeted RAG/Ask/Report host tests (including live Ollama smoke test); frontend `tsc --noEmit` exit `0`, Vitest **5 passed**, `vite build` `114` modules (`frontend` unchanged in Task 1); legacy v1 `py_compile` exit `0`; `README.md` updated to portfolio-ready standards.

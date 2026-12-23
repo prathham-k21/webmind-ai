@@ -4,7 +4,12 @@ from collections.abc import Callable
 import logging
 import socket
 
-from app.ingestion.crawler_policy import CrawlPolicy, SSRFSecurityError, validate_safe_url
+from app.ingestion.crawler_policy import (
+    CrawlPolicy,
+    SSRFSecurityError,
+    to_fetch_url,
+    validate_safe_url,
+)
 from app.ingestion.scraper import FetchedPage
 
 logger = logging.getLogger("webmind.ingestion.browser")
@@ -58,8 +63,9 @@ class PlaywrightBrowserFetcher:
 
     def fetch(self, raw_url: str) -> FetchedPage:
         """Render a dynamic page in Chromium while blocking SSRF subrequests."""
-        safe_url, _, _ = validate_safe_url(
-            raw_url,
+        safe_url = to_fetch_url(raw_url)
+        validate_safe_url(
+            safe_url,
             allow_private_networks=self.policy.allow_private_networks,
             resolver=self.resolver,
         )

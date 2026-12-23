@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 import ipaddress
 import socket
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 from fastapi import status
 
@@ -157,6 +157,22 @@ def is_allowed_content_type(
     if allow_pdf and is_pdf_content_type(content_type, url=url):
         return True
     return False
+
+
+def to_fetch_url(raw_url: str) -> str:
+    """Normalize scheme/host and drop fragments while preserving wire paths and trailing slashes."""
+    parsed = urlparse(raw_url.strip())
+    path = parsed.path or "/"
+    return urlunparse(
+        (
+            parsed.scheme.lower(),
+            parsed.netloc.lower(),
+            path,
+            "",
+            parsed.query,
+            "",
+        )
+    )
 
 
 def validate_safe_url(

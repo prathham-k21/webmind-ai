@@ -11,6 +11,7 @@ from app.models.ingestion import (
 )
 from app.models.knowledge import DataSource, Document
 from app.models.project import Project
+from app.models.report import ResearchReport
 from app.models.system_probe import SystemProbe
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceMember, WorkspaceRole
@@ -26,6 +27,7 @@ __all__ = [
     "Project",
     "ResearchConversation",
     "ResearchMessage",
+    "ResearchReport",
     "SystemProbe",
     "User",
     "VectorCleanupOutbox",

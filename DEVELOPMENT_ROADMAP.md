@@ -60,12 +60,14 @@ This roadmap defines the eight-milestone plan to evolve WebMind AI from the v1 S
 
 ---
 
-## Milestone 5 (Lean Product Track): React Research Interface & Report Export (`PLANNED`)
+## Milestone 5 (Lean Product Track): React Research Interface & Report Export — VERIFIED
 - **Objectives:** Deliver a clean, demonstrable end-to-end React research workspace UI (URL ingestion, Ask Q&A with clickable passage citations, follow-up questions) and structured research report generation + PDF export using existing infrastructure and local `LLMProvider`.
+- **Implemented & Verified:** 6-section React research navigation (`Dashboard`, `Workspaces`, `Research Projects`, `Sources`, `Research Assistant`, `Reports`), SSE streaming client + inline/drawer PDF citation inspector, 4-turn limit UX, `ResearchReport` persistence (`0006_m5_research_reports`), `/api/v1/reports` + `/pdf` ReportLab exporter, active HTML/PDF metadata on `/api/v1/documents`, **104/104** live Docker tests (PostgreSQL + Qdrant + MiniLM + Cross-Encoder + ReportLab + live Ollama), **5/5** Vitest tests, and full live browser E2E walkthrough.
 - **Dependencies:** M4.4–M4.6.
 
 ---
 
-## Milestone 6 (Lean Product Track): E2E Testing, Bug Fixing & Portfolio Readiness (`PLANNED`)
-- **Objectives:** Complete end-to-end regression verification (`Discover -> Understand -> Deliver`), fix discovered UX/backend defects, finalize documentation, preserve legacy v1, and confirm zero mandatory paid API dependencies.
+## Milestone 6 (Lean Product Track): Deployment Verification, E2E Testing & Portfolio Readiness — VERIFIED
+- **Objectives:** Complete clean Docker image rebuilds, live Ollama container verification, end-to-end browser-to-LLM verification (`Discover -> Understand -> Deliver`), fix discovered UX/test defects, restore strict SSRF defaults + persistence checks, finalize `README.md` & documentation, preserve legacy v1, and confirm zero mandatory paid API dependencies.
+- **Completed:** Rebuilt `backend`/`worker`/`frontend` with CPU PyTorch (`2.16.0+cpu`), native `pypdf 6.21.4` and `reportlab 5.2.0`; verified `host.docker.internal:11434` Ollama (`llama3.2:latest`); passed full Playwright Chromium browser E2E (`0` console/HTTP errors); fixed `m5_research.test.tsx` Vitest test isolation (`cleanup()` + `vi.unstubAllGlobals()`); verified `CRAWL_ALLOW_PRIVATE_NETWORKS=false` `422` SSRF protection + container restart persistence; passed **104/104** live Docker backend tests and portfolio `README.md`.
 - **Dependencies:** M5.

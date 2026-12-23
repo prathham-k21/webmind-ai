@@ -70,8 +70,10 @@ class _FakeResponse:
 class _FakeSession:
     def __init__(self, routes: dict[str, _FakeResponse | Exception]) -> None:
         self.routes = routes
+        self.requested_urls: list[str] = []
 
     def get(self, url: str, **_kwargs):
+        self.requested_urls.append(url)
         res = self.routes.get(url)
         if isinstance(res, Exception):
             raise res
@@ -93,6 +95,28 @@ def test_redirect_to_private_ip_is_blocked():
     fetcher = StaticPageFetcher(policy, session=session, resolver=_public_resolver)  # type: ignore[arg-type]
     with pytest.raises(SSRFSecurityError):
         fetcher.fetch("https://public.example.com/")
+
+
+def test_redirect_adding_trailing_slash_succeeds():
+    policy = CrawlPolicy(max_redirects=5)
+    session = _FakeSession(
+        {
+            "https://public.example.com/download": _FakeResponse(
+                status_code=301,
+                headers={"Location": "/download/"},
+            ),
+            "https://public.example.com/download/": _FakeResponse(
+                status_code=200,
+                headers={"Content-Type": "text/html"},
+                chunks=[b"<html><body><h1>Downloads</h1></body></html>"],
+            ),
+        }
+    )
+    fetcher = StaticPageFetcher(policy, session=session, resolver=_public_resolver)  # type: ignore[arg-type]
+    page = fetcher.fetch("https://public.example.com/download")
+    assert page.status_code == 200
+    assert page.final_url == "https://public.example.com/download/"
+    assert len(session.requested_urls) == 2
 
 
 def test_oversized_response_and_unsupported_content_type_rejected():

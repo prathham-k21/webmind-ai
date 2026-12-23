@@ -1,83 +1,131 @@
-# 🧠 WebMind AI
+# WebMind AI
 
-[![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://webmind-ai-lybsngfxqia8ayrp294mmn.streamlit.app)
-
-WebMind AI is a Universal Web RAG (Retrieval-Augmented Generation) pipeline. It allows users to paste any URL, instantly scrape and index the text, and chat with an AI assistant that grounds its answers strictly in the provided website content.
-
-## ✨ Features
-* **Universal Scraping:** Extracts clean text from any valid web URL using BeautifulSoup4.
-* **Smart Chunking:** Processes text efficiently for vector embedding to ensure highly relevant context retrieval.
-* **Vector Database:** Uses Qdrant for lightning-fast semantic search and memory management.
-* **Enterprise Security:** Securely manages API keys with cloud-native fallback methods to prevent accidental exposure.
-* **Optimized Deployment:** Utilizes Streamlit resource caching to handle heavy AI models and bypass cloud server boot timeouts.
-
-## 🛠️ Tech Stack
-* **Frontend UI:** Streamlit
-* **AI Engine:** Google Gemini 3 Flash (via Google GenAI SDK)
-* **Vector DB:** Qdrant (Local/Memory)
-* **Language:** Python 3.x
-
-## 🚀 How to Run Locally
-
-1. **Clone the repository:**
-   git clone https://github.com/pratham21-ux/webmind-ai.git
-   cd webmind-ai
-
-2. **Set up a Virtual Environment (Optional but Recommended):**
-   python -m venv .venv
-   source .venv/bin/activate  # On Windows use: .venv\Scripts\activate
-
-3. **Install dependencies:**
-   pip install -r requirements.txt
-
-4. **Set up Environment Variables:**
-   Create a .env file in the root directory and add your Google Gemini API key:
-   GEMINI_API_KEY=your_actual_api_key_here
-
-5. **Run the App:**
-   streamlit run app.py
-
-## 🌐 Live Demo (v1)
-The v1 Streamlit application is currently live and deployed via Streamlit Community Cloud. 
-**[Try WebMind AI Here](https://webmind-ai-lybsngfxqia8ayrp294mmn.streamlit.app)**
+**Local-First Web Research & Knowledge Intelligence Platform** — Crawl websites and linked PDFs into persistent tenant-isolated knowledge bases, ask citation-backed research questions with Hybrid Retrieval (Dense + BM25 + RRF) and local Ollama inference, and export structured grounded reports to PDF with **zero mandatory paid LLM API keys**.
 
 ---
 
-## 🚀 WebMind AI 2.0 (M1–M3 Architecture)
+## Key Capabilities (`Discover → Understand → Deliver`)
 
-WebMind AI 2.0 is being built alongside v1 (`app.py`, `src/`) without breaking existing Streamlit functionality.
+### 1. Discover (Async Crawling & Ingestion)
+- **Workspace & Project Isolation:** Multi-tenant workspaces, role-based membership, and research projects backed by PostgreSQL + SQLAlchemy 2.x + Alembic (`0006_m5_research_reports`).
+- **SSRF-Hardened Crawler:** Async Celery + Redis pipeline supporting single-URL and domain crawls (`robots.txt`, `sitemap.xml`, depth/page/byte limits, manual redirect validation, blocking localhost/private/metadata IPs by default via `CRAWL_ALLOW_PRIVATE_NETWORKS=false`).
+- **HTML & JS SPA Extraction:** BeautifulSoup static HTML parser paired with headless Chromium (`Playwright`) fallback for JavaScript-rendered pages.
+- **PDF Discovery & Page-Aware Extraction:** Discovers linked `.pdf` URLs (`application/pdf`), enforces `%PDF-` signature validation, size/page/character caps (`pypdf`), and refuses encrypted, corrupted, or zero-text scanned PDFs without adding OCR bloat.
+- **Immutable Versioning & Outbox Cleanup:** Stores raw HTML/PDF snapshots in S3-compatible MinIO, deduplicates unchanged content by SHA-256 hash, creates incremental `DocumentVersion` records on edits, and reconciles stale Qdrant vectors cleanly via PostgreSQL `vector_cleanup_outbox`.
 
-> **Repository note:** Canonical GitHub remote is `https://github.com/prathham-k21/webmind-ai.git` (the legacy clone URL above reflects the earlier repository owner name).
+### 2. Understand (Hybrid Retrieval & Grounded RAG)
+- **Hybrid Retrieval Foundation (`M4.1–M4.2`):** Combines 384-dimensional local dense vectors (`sentence-transformers/all-MiniLM-L6-v2` in Qdrant `v1.13.4`) with PostgreSQL corpus-wide sparse **BM25** (`search_vector` GIN pre-filter + exact corpus `N`, `avgdl`, `df(t)` scoring) via **Reciprocal Rank Fusion** (`k=60`).
+- **Optional Local Cross-Encoder (`M4.3`):** Supports `cross-encoder/ms-marco-MiniLM-L-6-v2` reranking behind `RERANKER_ENABLED` (`false` by default under the lean retrieval benchmark).
+- **Grounded Generation & Citations (`M4.4`):** Provider-abstracted `LLMProvider` defaulting to local **Ollama** (`llama3.2:latest`), with strict 1-based inline citation validation (`[1]`, `[2]`), PDF page metadata (`page_number` / `page_numbers`), clickable source inspection, and deterministic insufficient-evidence refusal.
+- **Lightweight Follow-Up Conversations (`M4.5`):** Server-enforced 4-user-turn conversations (`POST /api/v1/ask` and SSE `POST /api/v1/ask/stream`) re-querying indexed evidence on every turn with PostgreSQL persistence.
 
-### Running v1 Independently (Streamlit)
-```bash
-pip install -r requirements.txt
-streamlit run app.py
+### 3. Deliver (React Research UI & PDF Report Export)
+- **Research Interface (`M5`):** React 19 + TypeScript + Vite + Tailwind CSS + Zustand + TanStack Query workspace covering Dashboard, Workspaces, Research Projects, Sources & Crawl Monitor, Research Assistant (live SSE streaming + Citation Inspector), and Reports.
+- **Structured Report Export (`M5`):** Synthesizes grounded 10-section research reports (`POST /api/v1/reports`) and exports formatted multi-page PDFs with page numbers, UTC timestamps, and reference links via ReportLab (`GET /api/v1/reports/{id}/pdf`).
+
+---
+
+## Tech Stack (Local-First, Modular Monolith)
+
+| Layer | Technology |
+|---|---|
+| Frontend | React 19, TypeScript, Vite 6, Tailwind CSS, Zustand, TanStack Query |
+| Backend API | Python 3.12, FastAPI, Pydantic Settings, SQLAlchemy 2.x, Alembic |
+| Relational DB | PostgreSQL 16 (with `tsvector` GIN index + transactional outbox) |
+| Vector Store | Qdrant (`v1.13.4`, workspace-scoped payload indexes, `384`-dim cosine) |
+| Queue & Broker | Celery + Redis 7 |
+| Object Storage | MinIO (S3-compatible raw HTML & PDF snapshots) |
+| Crawling & Parsing | Playwright (Chromium), BeautifulSoup4, `pypdf`, ReportLab |
+| Embeddings & LLM | `sentence-transformers/all-MiniLM-L6-v2` (local CPU/CUDA), **Ollama** (`llama3.2:latest` default, zero paid API keys) |
+
+---
+
+## Architecture Overview
+
+```text
+React Frontend (:5173)
+   │  REST + SSE (/api/v1/auth, /workspaces, /projects, /sources, /crawl-jobs, /documents, /ask, /reports)
+   ▼
+FastAPI Modular Monolith (:8000) ───────────► Host / Local Ollama (:11434)
+   │                                            (llama3.2:latest, streaming)
+   ├──► PostgreSQL 16 (:5432)  [Auth, Tenants, Versions, Chunks + BM25 GIN, Outbox, Reports]
+   ├──► Qdrant (:6333)         [384-dim Chunk Vectors + Workspace Isolation]
+   ├──► MinIO (:9000)          [Raw HTML & PDF Snapshots]
+   └──► Redis (:6379) ──► Celery Worker (`webmind-worker`)
+                             └── SSRF Policy -> Requests / Playwright -> PDF/HTML Parser -> Chunker -> MiniLM Embeddings -> Qdrant/MinIO + Outbox
 ```
 
-### Running v2 via Docker Compose
-1. Copy `.env.example` to `.env` and set `POSTGRES_PASSWORD`, `JWT_SECRET_KEY`, `MINIO_ROOT_USER`, and `MINIO_ROOT_PASSWORD` (no paid LLM or embedding API key is required for WebMind AI 2.0).
-2. Install and start [Ollama](https://ollama.com/) on the host, then pull a compact local model (e.g., `ollama pull llama3.2:latest`). CPU inference works automatically if no CUDA GPU is available.
-3. Start the v2 stack (PostgreSQL, Redis, Qdrant, MinIO, FastAPI backend, Celery worker, React frontend):
-   ```bash
-   docker compose up --build
-   ```
-4. Access:
-   - Frontend: `http://localhost:5173`
-   - Backend Health: `http://localhost:8000/health` and `http://localhost:8000/api/v1/health`
-   - Ingestion & Pipeline Diagnostics: `http://localhost:8000/api/v1/system/ingestion-health`
-   - Local LLM & Hardware Health: `http://localhost:8000/api/v1/system/llm-health` and `http://localhost:8000/api/v1/system/hardware`
-   - MinIO Console: `http://localhost:9001`
-   - API Docs: `http://localhost:8000/docs`
+---
 
-### Running v2 Locally Without Docker (Backend + Worker + Frontend)
-- **Local LLM (Ollama):**
-  ```bash
-  ollama serve
-  ollama pull llama3.2:latest
-  ```
-  Configure `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL=http://localhost:11434`, and `LLM_MODEL=llama3.2:latest` in `.env` (or any smaller quantized model supported by your RAM/VRAM).
-- **Backend** (requires running PostgreSQL, Redis, Qdrant, and S3/MinIO matching `.env`):
+## End-to-End User Workflow
+
+1. Register / Sign in (`Argon2id` + `JWT`).
+2. Create a **Workspace** and **Research Project**.
+3. Register one or more website URLs on **Sources** (`Single URL` or `Domain Crawl` with configurable depth and page limit) and click **Start Crawl**.
+4. Monitor job progress (`Queued` → `Discovering` → `Extracting` → `Indexing` → `Completed`) and inspect indexed **HTML** and **PDF** (`v1 · application/pdf · N pages`) document versions and passages.
+5. Open **Research Assistant**, ask a question (SSE streaming enabled), click inline `[1]`/`[2]` citation chips to inspect source excerpts and PDF page numbers, continue follow-up questions up to the 4-turn limit, and reset for a new topic.
+6. Open **Reports**, enter a Research Objective, generate a grounded structured report, and click **Export PDF** (`webmind-report.pdf`).
+
+---
+
+## Quick Start with Docker Compose (Recommended)
+
+### Prerequisites
+- Docker Desktop / Docker Engine with Compose v2 (`docker compose`)
+- [Ollama](https://ollama.com/) installed locally with at least one chat model pulled (`ollama pull llama3.2:latest`)
+
+### Setup & Launch
+1. **Clone the canonical repository:**
+   ```bash
+   git clone https://github.com/prathham-k21/webmind-ai.git
+   cd webmind-ai
+   ```
+2. **Create `.env` from `.env.example`:**
+   ```bash
+   cp .env.example .env
+   ```
+   Configure strong local values for `POSTGRES_PASSWORD`, `JWT_SECRET_KEY`, `MINIO_ROOT_USER`, and `MINIO_ROOT_PASSWORD`. No paid OpenAI, Anthropic, or Gemini API key is required for WebMind AI 2.0.
+3. **Ensure Ollama is running on the host:**
+   ```bash
+   ollama serve
+   ollama pull llama3.2:latest
+   ```
+   By default inside Docker, `docker-compose.yml` configures `DOCKER_OLLAMA_BASE_URL=http://host.docker.internal:11434` (`extra_hosts: host.docker.internal:host-gateway`).
+4. **Build and start all services (`postgres`, `redis`, `qdrant`, `minio`, `backend`, `worker`, `frontend`):**
+   ```bash
+   docker compose up --build -d
+   ```
+5. **Verify health endpoints:**
+   - Frontend Research UI: `http://localhost:5173`
+   - FastAPI Swagger Docs: `http://localhost:8000/docs`
+   - API + PostgreSQL Health: `http://localhost:8000/api/v1/health`
+   - Local LLM Health: `http://localhost:8000/api/v1/system/llm-health`
+   - Ingestion Pipeline Health (DB, Redis, Celery worker, Qdrant, MinIO, MiniLM): `http://localhost:8000/api/v1/system/ingestion-health`
+   - MinIO Console: `http://localhost:9001`
+
+---
+
+## Key Environment Variables (`.env.example`)
+
+| Variable | Default / Example | Purpose |
+|---|---|---|
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | `webmind` | PostgreSQL connection credentials |
+| `JWT_SECRET_KEY` | `<32+ char local secret>` | Signing key for JWT auth tokens |
+| `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `S3_BUCKET_NAME` | `webmind-raw-snapshots` | S3-compatible raw crawl archival |
+| `LLM_PROVIDER`, `LLM_MODEL` | `ollama`, `llama3.2:latest` | Local LLM backend (no paid keys required) |
+| `OLLAMA_BASE_URL` / `DOCKER_OLLAMA_BASE_URL` | `http://localhost:11434` / `http://host.docker.internal:11434` | Host vs Docker Ollama endpoint |
+| `EMBEDDING_MODEL`, `EMBEDDING_DIMENSION` | `sentence-transformers/all-MiniLM-L6-v2`, `384` | Local dense embedding model |
+| `RERANKER_ENABLED` | `false` | Optional Cross-Encoder reranking toggle |
+| `CRAWL_ALLOW_PRIVATE_NETWORKS` | `false` | Blocks localhost/private/metadata SSRF targets (`422`) |
+| `PDF_DOWNLOAD_ENABLED`, `PDF_MAX_PAGES` | `true`, `200` | Linked PDF ingestion & page caps |
+| `ASK_MAX_USER_TURNS` | `4` | Per-conversation turn limit |
+
+---
+
+## Running Locally Without Docker (Dev Mode)
+
+- **Ollama:** `ollama serve` (ensure `OLLAMA_BASE_URL=http://localhost:11434` and `llama3.2:latest` is pulled).
+- **Backend API** (against running PostgreSQL, Redis, Qdrant, MinIO):
   ```bash
   cd backend
   pip install -r requirements.txt
@@ -85,17 +133,61 @@ streamlit run app.py
   alembic upgrade head
   uvicorn app.main:app --reload --port 8000
   ```
-- **Celery Worker** (separate process from `backend/`):
+- **Celery Worker** (separate terminal in `backend/`):
   ```bash
   cd backend
   celery -A app.workers.celery_app.celery_app worker --loglevel=info -Q default,crawl,ingestion,vectors,cleanup
   ```
-- **Frontend**:
+- **Frontend UI:**
   ```bash
   cd frontend
   npm install
   npm run dev
   ```
 
-## 📝 License
-This project is open-source and available for educational and personal use.
+---
+
+## Running Automated Tests
+
+- **Live Docker Backend Integration Suite (PostgreSQL + Qdrant + MiniLM + Cross-Encoder + Ollama):**
+  ```bash
+  # Using an isolated test DB (never run destructive test suites against your dev database)
+  docker compose exec -T backend sh -c "TEST_DATABASE_URL=.../webmind_test TEST_QDRANT_URL=http://qdrant:6333 RUN_REAL_EMBEDDING_TESTS=1 RUN_REAL_RERANKER_TESTS=1 RUN_REAL_LLM_TESTS=1 pytest tests -v"
+  ```
+- **Host Unit & API Suite:** `python -m pytest backend/tests -q`
+- **Frontend Checks:** `npm --prefix frontend run typecheck && npm --prefix frontend test -- --run && npm --prefix frontend run build`
+
+---
+
+## Controlled E2E Demo Scenario (Verified on M6)
+
+For repeatable offline demonstrations without crawling third-party sites:
+1. Serve a controlled local static HTML + 2-page PDF portal (or any public documentation site). If testing locally via `http://host.docker.internal:<port>/`, set `CRAWL_ALLOW_PRIVATE_NETWORKS=true` only for the local test session and immediately restore `CRAWL_ALLOW_PRIVATE_NETWORKS=false` afterwards.
+2. In `http://localhost:5173`, register a user, create a Workspace and Research Project, select `Domain Crawl` (`Depth=1`, `Max pages=10`), register the portal URL, and click **Start Crawl** (verifying HTML + PDF ingestion with page-numbered passages).
+3. On **Research Assistant**, ask benchmark/architecture questions (`Citations Validated`, clickable `[1]`/`[2]` PDF page chips), verify follow-ups and unanswerable `Insufficient Evidence` refusal through the 4-turn limit, and reset with **Start New Conversation**.
+4. On **Reports**, synthesize a grounded report (`WebMind Hybrid Retrieval Benchmarks and Architecture`) and click **Export PDF** to download `webmind-report.pdf`.
+
+---
+
+## Known Limitations
+
+- **Container User (`uid=0`):** Development Docker containers currently run as `root` (Celery emits its root-user warning; non-root hardening is queued for production hardening).
+- **SSRF DNS Rebinding TOCTOU:** `validate_safe_url()` validates URLs, private IP ranges, DNS answers, redirects, and Playwright subrequests, but `urllib3`/Chromium do not socket-pin DNS connections (requires an egress proxy/network firewall in multi-tenant production).
+- **No OCR for Scanned PDFs:** Image-only PDFs with zero extractable text return `pdf_scanned_no_text` cleanly by design.
+- **CPU Inference Latency:** Running `llama3.2:latest` and `all-MiniLM-L6-v2` on CPU keeps local usage 100% free, with first-token/report synthesis latency dependent on host CPU/RAM.
+
+---
+
+## WebMind AI v1 (Legacy Streamlit Prototype — Preserved)
+
+The original single-page Streamlit RAG prototype (`app.py`, `src/`) remains intact and independently runnable alongside v2:
+
+```bash
+pip install -r requirements.txt
+# Set GEMINI_API_KEY in .env for v1 only
+streamlit run app.py
+```
+- Live v1 Demo: **[Streamlit Community Cloud](https://webmind-ai-lybsngfxqia8ayrp294mmn.streamlit.app)**
+
+## License
+Open-source for educational, research, and portfolio use.
